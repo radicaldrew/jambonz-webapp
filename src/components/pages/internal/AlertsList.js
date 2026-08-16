@@ -1,19 +1,17 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 /* eslint-disable react/react-in-jsx-scope */
 import React, { useContext, useState, useEffect } from "react";
-import { useHistory } from "react-router-dom";
-import axios from "axios";
 import moment from "moment";
 import styled from "styled-components/macro";
-import { NotificationDispatchContext } from "../../../contexts/NotificationContext";
 import InternalTemplate from "../../templates/InternalTemplate";
 import Button from "../../../components/elements/Button";
 import InputGroup from "../../../components/elements/InputGroup";
 import Label from "../../../components/elements/Label";
 import Select from "../../../components/elements/Select";
 import AntdTable from "../../../components/blocks/AntdTable";
-import handleErrors from "../../../helpers/handleErrors";
 import { ServiceProviderValueContext } from '../../../contexts/ServiceProviderContext';
+import { accountsApi, serviceProvidersApi } from '../../../api';
+import useApiErrorHandler from '../../../hooks/useApiErrorHandler';
 
 const StyledButton = styled(Button)`
   & > span {
@@ -30,9 +28,7 @@ const AccountSelect = styled(Select)`
 `;
 
 const AlertsIndex = () => {
-  let history = useHistory();
-  const dispatch = useContext(NotificationDispatchContext);
-  const jwt = localStorage.getItem("token");
+  const handleApiError = useApiErrorHandler();
   const currentServiceProvider = useContext(ServiceProviderValueContext);
 
   // Table props
@@ -113,20 +109,10 @@ const AlertsIndex = () => {
         default:
       }
 
-      const alerts = await axios({
-        method: "get",
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/Accounts/${account}/Alerts`,
-        headers: {
-          Authorization: `Bearer ${jwt}`,
-        },
-        params: {
-          ...filter,
-        },
-      });
+      const alerts = await accountsApi.listAlerts(account, { ...filter });
 
       if (isMounted) {
-        const { total, data } = alerts.data;
+        const { total, data } = alerts;
         const simplififedAlerts = data.map((alert, index) => ({
           ...alert,
           id: index,
@@ -140,7 +126,7 @@ const AlertsIndex = () => {
         setTotalCount(total);
       }
     } catch (err) {
-      handleErrors({ err, history, dispatch });
+      handleApiError(err);
     } finally {
       if (isMounted) {
         setLoading(false);
@@ -169,23 +155,12 @@ const AlertsIndex = () => {
 
         try {
           setLoading(true);
-          const accountResponse = await axios({
-            method: "get",
-            baseURL: process.env.REACT_APP_API_BASE_URL,
-            url: `/ServiceProviders/${currentServiceProvider}/Accounts`,
-            headers: {
-              Authorization: `Bearer ${jwt}`,
-            },
-          });
+          const accounts = await serviceProvidersApi.listAccountsSorted(currentServiceProvider);
 
-          setAccountList((accountResponse.data || []).sort((a, b) => a.name.localeCompare(b.name)));
-          if (accountResponse.data.length > 0) {
-            setAccount(accountResponse.data[0].account_sid);
-          } else {
-            setAccount("");
-          }
+          setAccountList(accounts);
+          setAccount(accounts.length ? accounts[0].account_sid : "");
         } catch (err) {
-          handleErrors({ err, history, dispatch });
+          handleApiError(err);
         } finally {
           if (isMounted) {
             setLoading(false);

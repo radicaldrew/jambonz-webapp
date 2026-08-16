@@ -1,14 +1,15 @@
-import React, { useEffect, useContext } from 'react';
-import { useParams, useHistory } from 'react-router-dom';
-import axios from 'axios';
-import { NotificationDispatchContext } from '../../../contexts/NotificationContext';
+import React, { useEffect } from 'react';
+import { useParams } from 'react-router-dom';
 import InternalTemplate from '../../templates/InternalTemplate';
 import AccountForm from '../../forms/AccountForm';
 import TableContent from '../../blocks/TableContent.js';
+import { accountsApi, apiKeysApi, displayMessage } from '../../../api';
+import useApiErrorHandler from '../../../hooks/useApiErrorHandler';
+import useRequireLogin from '../../../hooks/useRequireLogin';
 
 const AccountsAddEdit = () => {
-  let history = useHistory();
-  const dispatch = useContext(NotificationDispatchContext);
+  const handleApiError = useApiErrorHandler();
+  const requireLogin = useRequireLogin();
   let { account_sid } = useParams();
   const pageTitle = account_sid ? 'Edit Account' : 'Add Account';
   useEffect(() => {
@@ -20,24 +21,11 @@ const AccountsAddEdit = () => {
   //=============================================================================
   const getApiKeys = async () => {
     try {
-      if (!localStorage.getItem('token')) {
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'You must log in to view that page.',
-        });
+      if (!requireLogin()) {
         return;
       }
-      const results = await axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/Accounts/${account_sid}/ApiKeys`,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-      const simplifiedApiKeys = results.data.map(a => {
+      const results = await accountsApi.listApiKeys(account_sid);
+      const simplifiedApiKeys = results.map(a => {
         const { token } = a;
         const maskLength = token.length - 4;
         const maskedPortion = token.substring(0, maskLength).replace(/[a-zA-Z0-9]/g, '*');
@@ -76,23 +64,7 @@ const AccountsAddEdit = () => {
       });
       return(simplifiedApiKeys);
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
-      } else {
-        console.log(err.response || err);
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: (err.response && err.response.data && err.response.data.msg) || 'Unable to get API key data',
-        });
-      }
+      handleApiError(err, { fallbackMessage: 'Unable to get API key data' });
     }
   };
 
@@ -101,44 +73,14 @@ const AccountsAddEdit = () => {
   //=============================================================================
   const createApiKey = async () => {
     try {
-      if (!localStorage.getItem('token')) {
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'You must log in to view that page.',
-        });
+      if (!requireLogin()) {
         return;
       }
-      const result = await axios({
-        method: 'post',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: '/Apikeys',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-        data: {
-          "account_sid": account_sid,
-        }
-      });
-      return result.data.token;
+      const result = await apiKeysApi.create(account_sid);
+      return result.token;
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
-      } else {
-        console.log(err.response || err);
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: (err.response && err.response.data && err.response.data.msg) || 'Unable to create API key',
-        });
+      handleApiError(err, { fallbackMessage: 'Unable to create API key' });
+      if (err.status !== 401) {
         return 'error';
       }
     }
@@ -156,38 +98,17 @@ const AccountsAddEdit = () => {
   };
   const deleteApiKey = async apiKeyToDelete => {
     try {
-      if (!localStorage.getItem('token')) {
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'You must log in to view that page.',
-        });
+      if (!requireLogin()) {
         return;
       }
-      await axios({
-        method: 'delete',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/Apikeys/${apiKeyToDelete.sid}`,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
+      await apiKeysApi.remove(apiKeyToDelete.sid);
       return 'success';
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
-      } else {
-        console.log(err.response || err);
-        return ((err.response && err.response.data && err.response.data.msg) || 'Unable to delete API key');
+      if (err.status === 401) {
+        return;
       }
+      console.log(err);
+      return displayMessage(err, 'Unable to delete API key');
     }
   };
 

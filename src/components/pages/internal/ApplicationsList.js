@@ -1,15 +1,20 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 import React, { useEffect, useContext, useState, useCallback } from 'react';
-import { useHistory } from 'react-router-dom';
-import axios from 'axios';
-import { NotificationDispatchContext } from '../../../contexts/NotificationContext';
 import InternalTemplate from '../../templates/InternalTemplate';
 import TableContent from '../../blocks/TableContent.js';
 import styled from "styled-components/macro";
 import Select from "../../../components/elements/Select";
 import InputGroup from "../../../components/elements/InputGroup";
 import { ServiceProviderValueContext } from '../../../contexts/ServiceProviderContext';
-import handleErrors from "../../../helpers/handleErrors";
+import {
+  accountsApi,
+  applicationsApi,
+  msTeamsTenantsApi,
+  serviceProvidersApi,
+  displayMessage,
+} from '../../../api';
+import useApiErrorHandler from '../../../hooks/useApiErrorHandler';
+import useRequireLogin from '../../../hooks/useRequireLogin';
 
 const FilterLabel = styled.span`
   color: #231f20;
@@ -40,10 +45,9 @@ const AccountSelect = styled(Select)`
 `;
 
 const ApplicationsList = () => {
-  let history = useHistory();
-  const dispatch = useContext(NotificationDispatchContext);
   const currentServiceProvider = useContext(ServiceProviderValueContext);
-  const jwt = localStorage.getItem('token');
+  const handleApiError = useApiErrorHandler();
+  const requireLogin = useRequireLogin();
   const [account, setAccount] = useState("");
   const [accountList, setAccountList] = useState([]);
 
@@ -55,23 +59,11 @@ const ApplicationsList = () => {
     if (currentServiceProvider) {
       const getAccounts = async () => {
         try {
-          const accountResponse = await axios({
-            method: "get",
-            baseURL: process.env.REACT_APP_API_BASE_URL,
-            url: `/ServiceProviders/${currentServiceProvider}/Accounts`,
-            headers: {
-              Authorization: `Bearer ${jwt}`,
-            },
-          });
-
-          setAccountList((accountResponse.data || []).sort((a, b) => a.name.localeCompare(b.name)));
-          if (accountResponse.data.length > 0) {
-            setAccount(accountResponse.data[0].account_sid);
-          } else {
-            setAccount("");
-          }
+          const accounts = await serviceProvidersApi.listAccountsSorted(currentServiceProvider);
+          setAccountList(accounts);
+          setAccount(accounts.length ? accounts[0].account_sid : "");
         } catch (err) {
-          handleErrors({ err, history, dispatch });
+          handleApiError(err);
         }
       };
 
@@ -86,32 +78,13 @@ const ApplicationsList = () => {
   //=============================================================================
   const getApplications = useCallback(async () => {
     try {
-      if (!localStorage.getItem('token')) {
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'You must log in to view that page.',
-        });
+      if (!requireLogin()) {
         return;
       }
       if (!account) {
         return [];
       }
-      const applicationsPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/Accounts/${account}/Applications`,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-
-      const promiseAllValues = await Promise.all([
-        applicationsPromise,
-      ]);
-
-      const applications = promiseAllValues[0].data;
+      const applications = await accountsApi.listApplications(account);
 
       const simplifiedApplications = applications.map(app => {
         return {
@@ -126,23 +99,7 @@ const ApplicationsList = () => {
       });
       return(simplifiedApplications);
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
-      } else {
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: (err.response && err.response.data && err.response.data.msg) || 'Unable to get application data',
-        });
-        console.log(err.response || err);
-      }
+      handleApiError(err, { fallbackMessage: 'Unable to get application data' });
     }
   }, [account]);
 
@@ -160,40 +117,15 @@ const ApplicationsList = () => {
   };
   const deleteApplication = async applicationToDelete => {
     try {
-      if (!localStorage.getItem('token')) {
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'You must log in to view that page.',
-        });
+      if (!requireLogin()) {
         return;
       }
 
       // check if any account or Microsoft Teams Tenant uses this application
-      const accountsPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: '/Accounts',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-      const msTeamsTenantsPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: '/MicrosoftTeamsTenants',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-      const promiseAllValues = await Promise.all([
-        accountsPromise,
-        msTeamsTenantsPromise,
+      const [accounts, msTeamsTenants] = await Promise.all([
+        accountsApi.list(),
+        msTeamsTenantsApi.list(),
       ]);
-
-      const accounts       = promiseAllValues[0].data;
-      const msTeamsTenants = promiseAllValues[1].data;
 
       const appAccounts = accounts.filter(acc => (
         acc.device_calling_application_sid === applicationToDelete.sid
@@ -224,29 +156,14 @@ const ApplicationsList = () => {
       }
 
       // Delete application
-      await axios({
-        method: 'delete',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/Applications/${applicationToDelete.sid}`,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
+      await applicationsApi.remove(applicationToDelete.sid);
       return 'success';
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
-      } else {
-        console.log(err.response || err);
-        return ((err.response && err.response.data && err.response.data.msg) || 'Unable to delete application');
+      if (err.status === 401) {
+        return;
       }
+      console.log(err);
+      return displayMessage(err, 'Unable to delete application');
     }
   };
 

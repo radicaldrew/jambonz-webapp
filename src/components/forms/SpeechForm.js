@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useContext, useRef } from 'react';
 import { useParams, useHistory } from 'react-router-dom';
-import axios from 'axios';
 import styled from "styled-components/macro";
 
 import { NotificationDispatchContext } from '../../contexts/NotificationContext';
-import handleErrors from '../../helpers/handleErrors';
+import { accountsApi, speechServicesApi, displayMessage } from '../../api';
+import useApiErrorHandler from '../../hooks/useApiErrorHandler';
 import Form from '../elements/Form';
 import Input from '../elements/Input';
 import Label from '../elements/Label';
@@ -61,7 +61,7 @@ const SpeechServicesAddEdit = (props) => {
   let history = useHistory();
   const dispatch = useContext(NotificationDispatchContext);
   const currentServiceProvider = useContext(ServiceProviderValueContext);
-  const jwt = localStorage.getItem('token');
+  const handleApiError = useApiErrorHandler();
 
   let { speech_service_sid } = useParams();
   const type = speech_service_sid ? 'edit' : 'add';
@@ -115,56 +115,40 @@ const SpeechServicesAddEdit = (props) => {
     const getAPIData = async () => {
       let isMounted = true;
       try {
-        const accountsResponse = await axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: '/Accounts',
-          headers: {
-            Authorization: `Bearer ${jwt}`,
-          },
-        });
-
-        setAccounts(accountsResponse.data);
+        setAccounts(await accountsApi.list());
 
         if (type === 'edit') {
-          const speechCredential = await axios({
-            method: 'get',
-            baseURL: process.env.REACT_APP_API_BASE_URL,
-            url: `/ServiceProviders/${currentServiceProvider}/SpeechCredentials/${speech_service_sid}`,
-            headers: {
-              Authorization: `Bearer ${jwt}`,
-            },
-          });
+          const speechCredential = await speechServicesApi.getCredential(
+            currentServiceProvider,
+            speech_service_sid,
+          );
 
           let serviceKeyJson = '';
           let displayedServiceKeyJson = '';
 
           try {
-            serviceKeyJson = JSON.parse(speechCredential.data.service_key);
+            serviceKeyJson = JSON.parse(speechCredential.service_key);
             displayedServiceKeyJson = JSON.stringify(serviceKeyJson, null, 2);
           } catch (err) {
           }
 
-          setAccountSid(          speechCredential.data.account_sid       || '');
-          setVendor(              speechCredential.data.vendor            || undefined);
-          setServiceKey(          serviceKeyJson                          || '');
-          setDisplayedServiceKey( displayedServiceKeyJson                 || '');
-          setAccessKeyId(         speechCredential.data.access_key_id     || '');
-          setSecretAccessKey(     speechCredential.data.secret_access_key || '');
-          setApiKey(              speechCredential.data.api_key           || '');
-          setRegion(              speechCredential.data.region            || '');
-          setUseForTts(           speechCredential.data.use_for_tts       || false);
-          setUseForStt(           speechCredential.data.use_for_stt       || false);
-          setOriginalTtsValue(    speechCredential.data.use_for_tts       || false);
-          setOriginalSttValue(    speechCredential.data.use_for_stt       || false);
+          setAccountSid(          speechCredential.account_sid       || '');
+          setVendor(              speechCredential.vendor            || undefined);
+          setServiceKey(          serviceKeyJson                     || '');
+          setDisplayedServiceKey( displayedServiceKeyJson            || '');
+          setAccessKeyId(         speechCredential.access_key_id     || '');
+          setSecretAccessKey(     speechCredential.secret_access_key || '');
+          setApiKey(              speechCredential.api_key           || '');
+          setRegion(              speechCredential.region            || '');
+          setUseForTts(           speechCredential.use_for_tts       || false);
+          setUseForStt(           speechCredential.use_for_stt       || false);
+          setOriginalTtsValue(    speechCredential.use_for_tts       || false);
+          setOriginalSttValue(    speechCredential.use_for_stt       || false);
         }
         setShowLoader(false);
       } catch (err) {
         isMounted = false;
-        handleErrors({
-          err,
-          history,
-          dispatch,
+        handleApiError(err, {
           redirect: '/internal/speech-services',
           fallbackMessage: 'That speech service does not exist',
           preferFallback: true,
@@ -302,70 +286,61 @@ const SpeechServicesAddEdit = (props) => {
       //===============================================
       // Submit
       //===============================================
-      const method = type === 'add'
-        ? 'post'
-        : 'put';
-
-      const url = type === 'add'
-        ? `/ServiceProviders/${currentServiceProvider}/SpeechCredentials`
-        : `/ServiceProviders/${currentServiceProvider}/SpeechCredentials/${speech_service_sid}`;
-
-      const postResults = await axios({
-        method,
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url,
-        headers: {
-          Authorization: `Bearer ${jwt}`,
-        },
-        data: {
-          vendor,
-          service_key: vendor === 'google' ? JSON.stringify(serviceKey) : null,
-          access_key_id: vendor === 'aws' ? accessKeyId : null,
-          secret_access_key: vendor === 'aws' ? secretAccessKey : null,
-          api_key: ['microsoft', 'wellsaid'].includes(vendor) ? apiKey : null,
-          region: vendor === 'microsoft' ? region : null,
-          use_for_tts: useForTts,
-          use_for_stt: useForStt,
-          service_provider_sid: accountSid ? null : currentServiceProvider,
-          account_sid: accountSid || null,
-        }
-      });
+      const credentialData = {
+        vendor,
+        service_key: vendor === 'google' ? JSON.stringify(serviceKey) : null,
+        access_key_id: vendor === 'aws' ? accessKeyId : null,
+        secret_access_key: vendor === 'aws' ? secretAccessKey : null,
+        api_key: ['microsoft', 'wellsaid'].includes(vendor) ? apiKey : null,
+        region: vendor === 'microsoft' ? region : null,
+        use_for_tts: useForTts,
+        use_for_stt: useForStt,
+        service_provider_sid: accountSid ? null : currentServiceProvider,
+        account_sid: accountSid || null,
+      };
 
       if (type === 'add') {
-        if (!postResults.data || !postResults.data.sid) {
+        const postResults = await speechServicesApi.create(
+          currentServiceProvider,
+          credentialData,
+        );
+
+        if (!postResults || !postResults.sid) {
           throw new Error('Error retrieving response data');
         }
 
-        speech_service_sid = postResults.data.sid;
+        speech_service_sid = postResults.sid;
+      } else {
+        await speechServicesApi.update(
+          currentServiceProvider,
+          speech_service_sid,
+          credentialData,
+        );
       }
 
       //===============================================
       // Test speech credentials
       //===============================================
       if (useForTts || useForStt) {
-        const testResults = await axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: `/ServiceProviders/${currentServiceProvider}/SpeechCredentials/${speech_service_sid}/test`,
-          headers: {
-            Authorization: `Bearer ${jwt}`,
-          },
-        });
+        const testResults = await speechServicesApi.test(
+          currentServiceProvider,
+          speech_service_sid,
+        );
 
-        if (useForTts && testResults.data.tts.status === 'not tested') {
+        if (useForTts && testResults.tts.status === 'not tested') {
           errorMessages.push('text-to-speech was not tested, please try again.');
         }
 
-        if (useForStt && testResults.data.stt.status === 'not tested') {
+        if (useForStt && testResults.stt.status === 'not tested') {
           errorMessages.push('speech-to-text was not tested, please try again.');
         }
 
-        const ttsReason = (useForTts && testResults.data.tts.status === 'fail')
-          ? testResults.data.tts.reason
+        const ttsReason = (useForTts && testResults.tts.status === 'fail')
+          ? testResults.tts.reason
           : null;
 
-        const sttReason = (useForStt && testResults.data.stt.status === 'fail')
-          ? testResults.data.stt.reason
+        const sttReason = (useForStt && testResults.stt.status === 'fail')
+          ? testResults.stt.reason
           : null;
 
         if (ttsReason && (ttsReason === sttReason)) {
@@ -387,30 +362,21 @@ const SpeechServicesAddEdit = (props) => {
         }
 
         if (errorMessages.length) {
+          // The credential does not work, so undo what we just did: a newly
+          // created one is removed, an edited one keeps its previous usage.
           if (type === 'add') {
-            await axios({
-              method: 'delete',
-              baseURL: process.env.REACT_APP_API_BASE_URL,
-              url: `/ServiceProviders/${currentServiceProvider}/SpeechCredentials/${speech_service_sid}`,
-              headers: {
-                Authorization: `Bearer ${jwt}`,
-              },
-            });
+            await speechServicesApi.remove(currentServiceProvider, speech_service_sid);
           }
 
           if (type === 'edit') {
-            await axios({
-              method,
-              baseURL: process.env.REACT_APP_API_BASE_URL,
-              url,
-              headers: {
-                Authorization: `Bearer ${jwt}`,
-              },
-              data: {
+            await speechServicesApi.update(
+              currentServiceProvider,
+              speech_service_sid,
+              {
                 use_for_tts: originalTtsValue,
                 use_for_stt: originalSttValue,
-              }
-            });
+              },
+            );
           }
 
           return;
@@ -436,22 +402,11 @@ const SpeechServicesAddEdit = (props) => {
       });
 
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.clear();
-        sessionStorage.clear();
+      if (err.status === 401) {
         isMounted = false;
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
       } else {
-        setErrorMessage(
-          (err.response && err.response.data && err.response.data.msg) ||
-          err.message || 'Something went wrong, please try again.'
-        );
-        console.error(err.response || err);
+        setErrorMessage(displayMessage(err));
+        console.error(err);
       }
     } finally {
       if (isMounted) {

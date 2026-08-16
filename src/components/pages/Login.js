@@ -1,6 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useHistory } from 'react-router-dom';
-import axios from 'axios';
+import {
+  accountsApi,
+  applicationsApi,
+  authApi,
+  carriersApi,
+  serviceProvidersApi,
+  session,
+  displayMessage,
+} from '../../api';
 import SetupTemplate from '../templates/SetupTemplate';
 import Form from '../elements/Form';
 import Button from '../elements/Button';
@@ -56,79 +64,38 @@ const Login = props => {
       }
 
       // Log in
-      const response = await axios({
-        method: 'post',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: '/login',
-        data: { username, password },
-      });
+      const response = await authApi.login({ username, password });
 
       // New account, password change required
-      if (response.data.force_change) {
+      if (response.force_change) {
         // `user_sid` and `old_password` are needed for the new password form.
         // They're saved to sessionStorage so that the data does not persist.
-        sessionStorage.setItem('user_sid', response.data.user_sid);
-        sessionStorage.setItem('old_password', password);
-        localStorage.setItem('token', response.data.token);
+        session.startPasswordChange({
+          userSid: response.user_sid,
+          oldPassword: password,
+        });
+        session.setToken(response.token);
         history.push('/create-password');
         return;
       }
 
       // Save API key
-      if (response.data.token) {
-        localStorage.setItem('token', response.data.token);
-      }
+      session.setToken(response.token);
 
       //-----------------------------------------------------------------------------
       // Get account data
       //-----------------------------------------------------------------------------
-      const serviceProvidersPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: '/serviceProviders',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-
-      const accountsPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: '/Accounts',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-
-      const applicationsPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: '/applications',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-
-      const voipCarriersPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: '/voipCarriers',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-
-      const promiseAllValues = await Promise.all([
-        serviceProvidersPromise,
-        accountsPromise,
-        applicationsPromise,
-        voipCarriersPromise,
+      const [
+        serviceProviders,
+        accounts,
+        applications,
+        voipCarriers,
+      ] = await Promise.all([
+        serviceProvidersApi.list(),
+        accountsApi.list(),
+        applicationsApi.list(),
+        carriersApi.list(),
       ]);
-
-      const serviceProviders = promiseAllValues[0].data;
-      const accounts         = promiseAllValues[1].data;
-      const applications     = promiseAllValues[2].data;
-      const voipCarriers     = promiseAllValues[3].data;
 
       //-----------------------------------------------------------------------------
       // Determine where to route user
@@ -164,19 +131,11 @@ const Login = props => {
     } catch (err) {
       // 400 --> one or both fields are empty (prevented by above error checking)
       // 403 --> username or password are incorrect
-      if (
-        err.response
-        && err.response.status
-        && err.response.status > 399
-        && err.response.status < 500
-      ) {
+      if (err.isClientError) {
         setErrorMessage('Login credentials are incorrect');
       } else {
-        setErrorMessage(
-          (err.response && err.response.data && err.response.data.msg) ||
-          'Something went wrong, please try again.'
-        );
-        console.log(err.response || err);
+        setErrorMessage(displayMessage(err));
+        console.log(err);
       }
     }
   };

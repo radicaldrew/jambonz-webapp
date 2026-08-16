@@ -1,6 +1,5 @@
-import React, { useEffect, useContext } from 'react';
-import { useHistory } from 'react-router-dom';
-import { NotificationDispatchContext } from '../../contexts/NotificationContext';
+import React, { useEffect } from 'react';
+import useRequireLogin from '../../hooks/useRequireLogin';
 import styled from 'styled-components/macro';
 import H1 from '../elements/H1';
 import AddButton from '../elements/AddButton';
@@ -32,19 +31,11 @@ const ContentContainer = styled.div`
 `;
 
 const InternalTemplate = props => {
-  const history = useHistory();
-  const dispatch = useContext(NotificationDispatchContext);
+  const requireLogin = useRequireLogin();
 
   useEffect(() => {
-    if (!localStorage.getItem('token')) {
-      history.push('/');
-      dispatch({
-        type: 'ADD',
-        level: 'error',
-        message: 'You must log in to view that page.',
-      });
-    }
-  }, [history, dispatch]);
+    requireLogin();
+  }, [requireLogin]);
 
   return (
     <PageMain>

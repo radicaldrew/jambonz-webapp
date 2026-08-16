@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useContext, useRef } from 'react';
 import { useHistory } from 'react-router-dom';
-import axios from 'axios';
 import { NotificationDispatchContext } from '../../contexts/NotificationContext';
 import { ServiceProviderValueContext } from '../../contexts/ServiceProviderContext';
+import { accountsApi, applicationsApi, displayMessage } from '../../api';
+import useApiErrorHandler from '../../hooks/useApiErrorHandler';
+import useRequireLogin from '../../hooks/useRequireLogin';
 import Form from '../elements/Form';
 import Input from '../elements/Input';
 import Label from '../elements/Label';
@@ -25,6 +27,8 @@ const ApplicationForm = props => {
   let history = useHistory();
   const dispatch = useContext(NotificationDispatchContext);
   const currentServiceProvider = useContext(ServiceProviderValueContext);
+  const handleApiError = useApiErrorHandler();
+  const requireLogin = useRequireLogin();
 
   // Refs
   const refName = useRef(null);
@@ -91,40 +95,16 @@ const ApplicationForm = props => {
   useEffect(() => {
     const getAPIData = async () => {
       try {
-        if (!localStorage.getItem('token')) {
-          history.push('/');
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: 'You must log in to view that page.',
-          });
+        if (!requireLogin()) {
           return;
         }
 
-        const accountsPromise = axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: '/Accounts',
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem('token')}`,
-          },
-        });
-        const applicationsPromise = axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: '/Applications',
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem('token')}`,
-          },
-        });
-
-        const promiseAllValues = await Promise.all([
-          accountsPromise,
-          applicationsPromise,
+        const [allAccounts, applications] = await Promise.all([
+          accountsApi.list(),
+          applicationsApi.list(),
         ]);
 
-        const accounts     = promiseAllValues[0].data.filter(a => a.service_provider_sid === currentServiceProvider);
-        const applications = promiseAllValues[1].data;
+        const accounts = allAccounts.filter(a => a.service_provider_sid === currentServiceProvider);
 
         setAccounts(accounts);
         setApplications(applications);
@@ -219,23 +199,7 @@ const ApplicationForm = props => {
         }
         setShowLoader(false);
       } catch (err) {
-        if (err.response && err.response.status === 401) {
-          localStorage.removeItem('token');
-          sessionStorage.clear();
-          history.push('/');
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: 'Your session has expired. Please log in and try again.',
-          });
-        } else {
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: (err.response && err.response.data && err.response.data.msg) || 'Unable to get accounts',
-          });
-          console.log(err.response || err);
-        }
+        handleApiError(err, { fallbackMessage: 'Unable to get accounts' });
         setShowLoader(false);
       }
     };
@@ -356,14 +320,6 @@ const ApplicationForm = props => {
       //=============================================================================
       const shouldCreateNew = props.type === 'add' || (props.type === 'setup' && !applications.length);
 
-      const method = shouldCreateNew
-        ? 'post'
-        : 'put';
-
-      const url = shouldCreateNew
-        ? '/Applications'
-        : `/Applications/${applicationSid}`;
-
       const data = {
         account_sid: accountSid,
         name: name.trim(),
@@ -392,15 +348,11 @@ const ApplicationForm = props => {
         speech_recognizer_language: speechRecognizerLanguage,
       };
 
-      await axios({
-        method,
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-        data,
-      });
+      if (shouldCreateNew) {
+        await applicationsApi.create(data);
+      } else {
+        await applicationsApi.update(applicationSid, data);
+      }
 
       if (props.type === 'setup') {
         isMounted = false;
@@ -419,19 +371,11 @@ const ApplicationForm = props => {
       }
 
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
+      if (err.status === 401) {
         isMounted = false;
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
       } else {
-        setErrorMessage((err.response && err.response.data && err.response.data.msg) || 'Something went wrong, please try again.');
-        console.log(err.response || err);
+        setErrorMessage(displayMessage(err));
+        console.log(err);
       }
     } finally {
       if (isMounted) {

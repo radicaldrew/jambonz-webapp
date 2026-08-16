@@ -1,10 +1,7 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 import React, { useContext, useEffect, useState } from "react";
-import { useHistory } from "react-router-dom";
-import axios from "axios";
 import moment from "moment";
 import styled from "styled-components/macro";
-import { NotificationDispatchContext } from "../../../contexts/NotificationContext";
 import InternalTemplate from "../../templates/InternalTemplate";
 import AntdTable from "../../../components/blocks/AntdTable";
 import phoneNumberFormat from "../../../helpers/phoneNumberFormat";
@@ -13,8 +10,9 @@ import Label from "../../../components/elements/Label";
 import Button from "../../../components/elements/Button";
 import InputGroup from "../../../components/elements/InputGroup";
 import Select from "../../../components/elements/Select";
-import handleErrors from "../../../helpers/handleErrors";
 import { ServiceProviderValueContext } from '../../../contexts/ServiceProviderContext';
+import { accountsApi, serviceProvidersApi } from '../../../api';
+import useApiErrorHandler from '../../../hooks/useApiErrorHandler';
 
 const FilterLabel = styled.span`
   color: #231f20;
@@ -77,36 +75,36 @@ const StyledPcapLink = styled.a`
   }
 `;
 
-const PcapButton = ({call_data, account_sid, jwt_token}) => {
+const PcapButton = ({call_data, account_sid}) => {
   const [pcap, setPcap] = useState(null);
 
   useEffect(() => {
-    axios({
-      method: "get",
-      baseURL: process.env.REACT_APP_API_BASE_URL,
-      url: `/Accounts/${account_sid}/RecentCalls/${call_data.sip_callid}`,
-      headers: {
-        Authorization: `Bearer ${jwt_token}`,
-      },
-    }).then((result_1) => {
-      if (result_1.status === 200 && result_1.data.total > 0) {
-        axios({
-          method: "get",
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: `/Accounts/${account_sid}/RecentCalls/${call_data.sip_callid}/pcap`,
-          headers: {
-            Authorization: `Bearer ${jwt_token}`,
-          },
-          responseType: "blob",
-        }).then((result_2) => {
-          setPcap({
-            dataUrl: URL.createObjectURL(result_2.data),
-            fileName: `callid-${call_data.sip_callid}.pcap`,
-          });
-        });
+    let cancelled = false;
+
+    const loadPcap = async () => {
+      const call = await accountsApi.getRecentCall(account_sid, call_data.sip_callid);
+      if (!call || call.total <= 0) {
+        return;
       }
+      const blob = await accountsApi.getRecentCallPcap(account_sid, call_data.sip_callid);
+      if (cancelled) {
+        return;
+      }
+      setPcap({
+        dataUrl: URL.createObjectURL(blob),
+        fileName: `callid-${call_data.sip_callid}.pcap`,
+      });
+    };
+
+    loadPcap().catch(() => {
+      // A missing pcap is not worth interrupting the user over -- the button
+      // simply does not appear.
     });
-  }, [call_data, account_sid, jwt_token, setPcap]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [call_data, account_sid, setPcap]);
 
   if (pcap) {
     return (
@@ -125,9 +123,7 @@ const PcapButton = ({call_data, account_sid, jwt_token}) => {
 };
 
 const RecentCallsIndex = () => {
-  let history = useHistory();
-  const dispatch = useContext(NotificationDispatchContext);
-  const jwt = localStorage.getItem("token");
+  const handleApiError = useApiErrorHandler();
   const currentServiceProvider = useContext(ServiceProviderValueContext);
 
   // Table props
@@ -240,20 +236,10 @@ const RecentCallsIndex = () => {
 
     try {
       setLoading(true);
-      const result = await axios({
-        method: "get",
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/Accounts/${account}/RecentCalls`,
-        headers: {
-          Authorization: `Bearer ${jwt}`,
-        },
-        params: {
-          ...filter,
-        },
-      });
+      const result = await accountsApi.listRecentCalls(account, { ...filter });
 
       if (isMounted) {
-        const { total, data } = result.data;
+        const { total, data } = result;
 
         setRawData([...data]);
 
@@ -274,7 +260,7 @@ const RecentCallsIndex = () => {
         setExpandedRowKeys([]);
       }
     } catch (err) {
-      handleErrors({ err, history, dispatch });
+      handleApiError(err);
     } finally {
       if (isMounted) {
         setLoading(false);
@@ -319,7 +305,7 @@ const RecentCallsIndex = () => {
             </React.Fragment>
           );
         })}
-        <PcapButton call_data={data} account_sid={account} jwt_token={jwt} />
+        <PcapButton call_data={data} account_sid={account} />
       </ExpandedSection>
     );
   };
@@ -374,23 +360,12 @@ const RecentCallsIndex = () => {
 
         try {
           setLoading(true);
-          const accountResponse = await axios({
-            method: "get",
-            baseURL: process.env.REACT_APP_API_BASE_URL,
-            url: `/ServiceProviders/${currentServiceProvider}/Accounts`,
-            headers: {
-              Authorization: `Bearer ${jwt}`,
-            },
-          });
+          const accounts = await serviceProvidersApi.listAccountsSorted(currentServiceProvider);
 
-          setAccountList((accountResponse.data || []).sort((a, b) => a.name.localeCompare(b.name)));
-          if (accountResponse.data.length > 0) {
-            setAccount(accountResponse.data[0].account_sid);
-          } else {
-            setAccount("");
-          }
+          setAccountList(accounts);
+          setAccount(accounts.length ? accounts[0].account_sid : "");
         } catch (err) {
-          handleErrors({ err, history, dispatch });
+          handleApiError(err);
         } finally {
           if (isMounted) {
             setLoading(false);

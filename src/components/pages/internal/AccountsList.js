@@ -1,15 +1,22 @@
 import React, { useEffect, useContext } from 'react';
-import { useHistory } from 'react-router-dom';
-import axios from 'axios';
-import { NotificationDispatchContext } from '../../../contexts/NotificationContext';
 import InternalTemplate from '../../templates/InternalTemplate';
 import TableContent from '../../blocks/TableContent.js';
 import { ServiceProviderValueContext } from '../../../contexts/ServiceProviderContext';
+import {
+  accountsApi,
+  applicationsApi,
+  msTeamsTenantsApi,
+  phoneNumbersApi,
+  serviceProvidersApi,
+  displayMessage,
+} from '../../../api';
+import useApiErrorHandler from '../../../hooks/useApiErrorHandler';
+import useRequireLogin from '../../../hooks/useRequireLogin';
 
 const AccountsList = () => {
-  let history = useHistory();
   const currentServiceProvider = useContext(ServiceProviderValueContext);
-  const dispatch = useContext(NotificationDispatchContext);
+  const handleApiError = useApiErrorHandler();
+  const requireLogin = useRequireLogin();
   useEffect(() => {
     document.title = `Accounts | Jambonz | Open Source CPAAS`;
   });
@@ -19,25 +26,12 @@ const AccountsList = () => {
   //=============================================================================
   const getAccounts = async () => {
     try {
-      if (!localStorage.getItem('token')) {
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'You must log in to view that page.',
-        });
+      if (!requireLogin()) {
         return;
       }
       if(!currentServiceProvider) return [];
-      const results = await axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/ServiceProviders/${currentServiceProvider}/Accounts`,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-      const simplifiedAccounts = results.data.map(a => ({
+      const accounts = await serviceProvidersApi.listAccounts(currentServiceProvider);
+      const simplifiedAccounts = accounts.map(a => ({
         sid:         a.account_sid,
         name:        a.name,
         sip_realm:   a.sip_realm,
@@ -47,23 +41,7 @@ const AccountsList = () => {
       }));
       return(simplifiedAccounts);
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
-      } else {
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: (err.response && err.response.data && err.response.data.msg) || 'Unable to get account data',
-        });
-        console.log(err.response || err);
-      }
+      handleApiError(err, { fallbackMessage: 'Unable to get account data' });
     }
   };
 
@@ -80,60 +58,23 @@ const AccountsList = () => {
   };
   const deleteAccount = async accountToDelete => {
     try {
-      if (!localStorage.getItem('token')) {
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'You must log in to view that page.',
-        });
+      if (!requireLogin()) {
         return;
       }
 
       // Check if any application, phone number, or MS Teams tenant uses this account
       // or if the account has any API keys
-      const applicationsPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: '/Applications',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-      const phoneNumbersPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: '/PhoneNumbers',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-      const msTeamsTenantsPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: '/MicrosoftTeamsTenants',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-      const apiKeysPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/Accounts/${accountToDelete.sid}/ApiKeys`,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-      const promiseAllValues = await Promise.all([
-        applicationsPromise,
-        phoneNumbersPromise,
-        msTeamsTenantsPromise,
-        apiKeysPromise,
+      const [
+        applications,
+        phoneNumbers,
+        msTeamsTenants,
+        apiKeys,
+      ] = await Promise.all([
+        applicationsApi.list(),
+        phoneNumbersApi.list(),
+        msTeamsTenantsApi.list(),
+        accountsApi.listApiKeys(accountToDelete.sid),
       ]);
-      const applications   = promiseAllValues[0].data;
-      const phoneNumbers   = promiseAllValues[1].data;
-      const msTeamsTenants = promiseAllValues[2].data;
-      const apiKeys        = promiseAllValues[3].data;
 
       const accountApps = applications.filter(app => (
         app.account_sid === accountToDelete.sid
@@ -177,29 +118,14 @@ const AccountsList = () => {
       }
 
       // Delete account
-      await axios({
-        method: 'delete',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/Accounts/${accountToDelete.sid}`,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
+      await accountsApi.remove(accountToDelete.sid);
       return 'success';
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
-      } else {
-        console.log(err.response || err);
-        return ((err.response && err.response.data && err.response.data.msg) || 'Unable to delete account');
+      if (err.status === 401) {
+        return;
       }
+      console.log(err);
+      return displayMessage(err, 'Unable to delete account');
     }
   };
 

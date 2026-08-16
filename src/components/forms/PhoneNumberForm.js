@@ -1,8 +1,16 @@
 import React, { useState, useEffect, useContext, useRef } from 'react';
 import { useHistory } from 'react-router-dom';
-import axios from 'axios';
 import { NotificationDispatchContext } from '../../contexts/NotificationContext';
 import { ServiceProviderValueContext } from '../../contexts/ServiceProviderContext';
+import {
+  accountsApi,
+  applicationsApi,
+  carriersApi,
+  phoneNumbersApi,
+  displayMessage,
+} from '../../api';
+import useApiErrorHandler from '../../hooks/useApiErrorHandler';
+import useRequireLogin from '../../hooks/useRequireLogin';
 import Form from '../elements/Form';
 import Input from '../elements/Input';
 import Label from '../elements/Label';
@@ -18,6 +26,8 @@ const PhoneNumberForm = props => {
   let history = useHistory();
   const dispatch = useContext(NotificationDispatchContext);
   const currentServiceProvider = useContext(ServiceProviderValueContext);
+  const handleApiError = useApiErrorHandler();
+  const requireLogin = useRequireLogin();
 
   // Refs
   const refPhoneNumber = useRef(null);
@@ -48,62 +58,21 @@ const PhoneNumberForm = props => {
   useEffect(() => {
     const getAPIData = async () => {
       try {
-        if (!localStorage.getItem('token')) {
-          history.push('/');
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: 'You must log in to view that page.',
-          });
+        if (!requireLogin()) {
           return;
         }
 
-        const sipTrunksPromise = axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: '/VoipCarriers',
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem('token')}`,
-          },
-        });
-        const accountsPromise = axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: '/Accounts',
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem('token')}`,
-          },
-        });
-        const applicationsPromise = axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: '/Applications',
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem('token')}`,
-          },
-        });
-        const phoneNumbersPromise = axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: '/PhoneNumbers',
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem('token')}`,
-          },
-        });
-
-        const promises = [
-          sipTrunksPromise,
-          accountsPromise,
-          applicationsPromise,
-          phoneNumbersPromise,
-        ];
-
-        const promiseAllValues = await Promise.all(promises);
-
-        const sipTrunks       = promiseAllValues[0].data;
-        const accounts        = promiseAllValues[1].data;
-        const applications    = promiseAllValues[2].data;
-        const phoneNumbers    = promiseAllValues[3].data;
+        const [
+          sipTrunks,
+          accounts,
+          applications,
+          phoneNumbers,
+        ] = await Promise.all([
+          carriersApi.list(),
+          accountsApi.list(),
+          applicationsApi.list(),
+          phoneNumbersApi.list(),
+        ]);
 
         setSipTrunkValues(sipTrunks);
         setAccountValues(accounts);
@@ -135,7 +104,7 @@ const PhoneNumberForm = props => {
         }
 
         if (props.type === 'edit') {
-          const phoneNumberData = promiseAllValues[3] && promiseAllValues[3].data.filter(p => {
+          const phoneNumberData = phoneNumbers.filter(p => {
             return p.phone_number_sid === props.phone_number_sid;
           });
 
@@ -162,23 +131,7 @@ const PhoneNumberForm = props => {
 
         setShowLoader(false);
       } catch (err) {
-        if (err.response && err.response.status === 401) {
-          localStorage.removeItem('token');
-          sessionStorage.clear();
-          history.push('/');
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: 'Your session has expired. Please log in and try again.',
-          });
-        } else {
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: (err.response && err.response.data && err.response.data.msg) || 'Something went wrong, please try again.',
-          });
-          console.log(err.response || err);
-        }
+        handleApiError(err);
         setShowLoader(false);
       }
     };
@@ -254,14 +207,6 @@ const PhoneNumberForm = props => {
       //=============================================================================
       // Submit
       //=============================================================================
-      const method = props.type === 'add'
-        ? 'post'
-        : 'put';
-
-      const url = props.type === 'add'
-        ? `/PhoneNumbers`
-        : `/PhoneNumbers/${props.phone_number_sid}`;
-
       const data = {
         account_sid: account,
         application_sid: application || null,
@@ -272,17 +217,10 @@ const PhoneNumberForm = props => {
       if (props.type === 'add') {
         data.number = cleanedUpNumber;
         data.voip_carrier_sid = sipTrunk;
+        await phoneNumbersApi.create(data);
+      } else {
+        await phoneNumbersApi.update(props.phone_number_sid, data);
       }
-
-      await axios({
-        method,
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-        data
-      });
 
       const dispatchMessage = props.type === 'add'
         ? 'Phone number created successfully'
@@ -297,11 +235,8 @@ const PhoneNumberForm = props => {
       isMounted = false;
       history.push('/internal/phone-numbers');
     } catch (err) {
-      setErrorMessage(
-        (err.response && err.response.data && err.response.data.msg) ||
-        'Something went wrong, please try again.'
-      );
-      console.log(err.response || err);
+      setErrorMessage(displayMessage(err));
+      console.log(err);
     } finally {
       if (isMounted) {
         setShowLoader(false);

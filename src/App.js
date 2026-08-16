@@ -28,11 +28,13 @@ import SpeechServicesAddEdit from './components/pages/internal/SpeechServicesAdd
 import Notification from './components/blocks/Notification';
 import Nav from './components/blocks/Nav';
 import SideMenu from './components/blocks/SideMenu';
+import SessionExpiryHandler from './components/blocks/SessionExpiryHandler';
 
 function App() {
   const notifications = useContext(NotificationStateContext);
   return (
     <Router>
+      <SessionExpiryHandler />
       <Notification notifications={notifications} />
       <Nav />
       <Switch>

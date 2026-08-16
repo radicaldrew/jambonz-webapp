@@ -1,13 +1,18 @@
-import React, { useEffect, useContext } from 'react';
-import axios from 'axios';
-import { useHistory } from 'react-router-dom';
-import { NotificationDispatchContext } from '../../../contexts/NotificationContext';
+import React, { useEffect } from 'react';
 import InternalTemplate from '../../templates/InternalTemplate';
 import TableContent from '../../blocks/TableContent.js';
+import {
+  accountsApi,
+  applicationsApi,
+  msTeamsTenantsApi,
+  displayMessage,
+} from '../../../api';
+import useApiErrorHandler from '../../../hooks/useApiErrorHandler';
+import useRequireLogin from '../../../hooks/useRequireLogin';
 
 const MsTeamsTenantsList = () => {
-  let history = useHistory();
-  const dispatch = useContext(NotificationDispatchContext);
+  const handleApiError = useApiErrorHandler();
+  const requireLogin = useRequireLogin();
   useEffect(() => {
     document.title = `Microsoft Teams Tenants | Jambonz | Open Source CPAAS`;
   });
@@ -17,47 +22,18 @@ const MsTeamsTenantsList = () => {
   //=============================================================================
   const getMsTeamsTenants = async () => {
     try {
-      if (!localStorage.getItem('token')) {
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'You must log in to view that page.',
-        });
+      if (!requireLogin()) {
         return;
       }
-      const msTeamsTenantsPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: '/MicrosoftTeamsTenants',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-      const accountsPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: '/Accounts',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-      const applicationsPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: '/Applications',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-      const promiseAllValues = await Promise.all([
-        msTeamsTenantsPromise,
-        accountsPromise,
-        applicationsPromise,
+      const [
+        msTeamsTenants,
+        accounts,
+        applications,
+      ] = await Promise.all([
+        msTeamsTenantsApi.list(),
+        accountsApi.list(),
+        applicationsApi.list(),
       ]);
-      const msTeamsTenants = promiseAllValues[0].data;
-      const accounts       = promiseAllValues[1].data;
-      const applications   = promiseAllValues[2].data;
 
       const combinedData = msTeamsTenants.map(team => {
         const account     =     accounts.filter(a => a.account_sid      === team.account_sid    );
@@ -71,23 +47,7 @@ const MsTeamsTenantsList = () => {
       });
       return(combinedData);
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
-      } else {
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: (err.response && err.response.data && err.response.data.msg) || 'Unable to get Microsoft Teams Tenant data',
-        });
-        console.log(err.response || err);
-      }
+      handleApiError(err, { fallbackMessage: 'Unable to get Microsoft Teams Tenant data' });
     }
   };
 
@@ -103,38 +63,17 @@ const MsTeamsTenantsList = () => {
   };
   const deleteTenant = async tenant => {
     try {
-      if (!localStorage.getItem('token')) {
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'You must log in to view that page.',
-        });
+      if (!requireLogin()) {
         return;
       }
-      await axios({
-        method: 'delete',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/MicrosoftTeamsTenants/${tenant.sid}`,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
+      await msTeamsTenantsApi.remove(tenant.sid);
       return 'success';
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
-      } else {
-        console.log(err.response || err);
-        return ((err.response && err.response.data && err.response.data.msg) || 'Unable to delete Microsoft Teams Tenant');
+      if (err.status === 401) {
+        return;
       }
+      console.log(err);
+      return displayMessage(err, 'Unable to delete Microsoft Teams Tenant');
     }
   };
 

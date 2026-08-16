@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useContext, useRef } from 'react';
 import { useHistory } from 'react-router-dom';
-import axios from 'axios';
 import { NotificationDispatchContext } from '../../contexts/NotificationContext';
 import { ServiceProviderValueContext } from '../../contexts/ServiceProviderContext';
 import Form from '../elements/Form';
@@ -19,7 +18,14 @@ import Link from '../elements/Link';
 import Tooltip from '../elements/Tooltip';
 import CopyableText from '../elements/CopyableText';
 import Span from '../elements/Span';
-import handleErrors from "../../helpers/handleErrors";
+import {
+  accountsApi,
+  applicationsApi,
+  sbcsApi,
+  displayMessage,
+} from '../../api';
+import useApiErrorHandler from '../../hooks/useApiErrorHandler';
+import useRequireLogin from '../../hooks/useRequireLogin';
 import styled from 'styled-components/macro';
 
 const StyledInputGroup = styled(InputGroup)`
@@ -51,8 +57,9 @@ const P = styled.p`
 const AccountForm = props => {
   let history = useHistory();
   const dispatch = useContext(NotificationDispatchContext);
-  const jwt = localStorage.getItem("token");
   const currentServiceProvider = useContext(ServiceProviderValueContext);
+  const handleApiError = useApiErrorHandler();
+  const requireLogin = useRequireLogin();
 
   // Refs
   const refName = useRef(null);
@@ -167,25 +174,16 @@ const AccountForm = props => {
   const updateWebhookSecret = async () => {
     try {
       setGeneratingSecret(true);
-      const apiKeyResponse = await axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/Accounts/${accountSid}/WebhookSecret?regenerate=true`,
-        headers: {
-          Authorization: `Bearer ${jwt}`,
-        },
-      });
+      const secret = await accountsApi.regenerateWebhookSecret(accountSid);
 
-      if (apiKeyResponse.status === 200) {
-        setWebhookSecret(apiKeyResponse.data.webhook_secret);
-        dispatch({
-          type: 'ADD',
-          level: 'success',
-          message: 'Webhook signing secret was successfully generated.',
-        });
-      }
+      setWebhookSecret(secret.webhook_secret);
+      dispatch({
+        type: 'ADD',
+        level: 'success',
+        message: 'Webhook signing secret was successfully generated.',
+      });
     } catch (err) {
-      handleErrors({ err, history, dispatch });
+      handleApiError(err);
     } finally {
       setGeneratingSecret(false);
       setShowConfirmSecret(false);
@@ -215,38 +213,28 @@ const AccountForm = props => {
       const destination = subspaceSipRealm === 'other'
         ? subspaceSipRealmOtherValue
         : subspaceSipRealm;
-      const response = await axios({
-        method: 'post',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/Accounts/${accountSid}/SubspaceTeleport`,
-        headers: {
-          Authorization: `Bearer ${jwt}`,
-        },
-        data: { destination },
+      const teleport = await accountsApi.enableSubspaceTeleport(accountSid, { destination });
+
+      setSubspaceSipTeleportId(teleport.subspace_sip_teleport_id || '');
+      setSubspaceSipTeleportEntryPoints(teleport.subspace_sip_teleport_destinations || []);
+
+      dispatch({
+        type: 'ADD',
+        level: 'success',
+        message: 'Successfully enabled subspace teleport.',
       });
-
-      if (response.status === 200) {
-        setSubspaceSipTeleportId(response.data.subspace_sip_teleport_id || '');
-        setSubspaceSipTeleportEntryPoints(response.data.subspace_sip_teleport_destinations || []);
-
-        dispatch({
-          type: 'ADD',
-          level: 'success',
-          message: 'Successfully enabled subspace teleport.',
-        });
-      }
 
       resetSubspaceState();
     } catch (err) {
       resetSubspaceState();
-      if (err.response.status === 500 && err.response.data.msg === 'Too Many Requests') {
+      if (err.status === 500 && err.serverMessage === 'Too Many Requests') {
         dispatch({
           type: 'ADD',
           level: 'error',
           message: 'You have already created the maximum number of SIP Teleports allowed for your Subspace account.',
         });
       } else {
-        handleErrors({ err, history, dispatch });
+        handleApiError(err);
       }
     }
   };
@@ -255,92 +243,51 @@ const AccountForm = props => {
     try {
       setGeneratingSubspace(true);
 
-      const response = await axios({
-        method: 'delete',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/Accounts/${accountSid}/SubspaceTeleport`,
-        headers: {
-          Authorization: `Bearer ${jwt}`,
-        },
+      await accountsApi.disableSubspaceTeleport(accountSid);
+
+      setSubspaceSipTeleportId('');
+      setSubspaceSipTeleportEntryPoints([]);
+
+      dispatch({
+        type: 'ADD',
+        level: 'success',
+        message: `Successfully disabled subspace teleport.`,
       });
-
-      if (response.status === 204) {
-        setSubspaceSipTeleportId('');
-        setSubspaceSipTeleportEntryPoints([]);
-
-        dispatch({
-          type: 'ADD',
-          level: 'success',
-          message: `Successfully disabled subspace teleport.`,
-        });
-      }
 
       resetSubspaceState();
     } catch (err) {
       resetSubspaceState();
-      handleErrors({ err, history, dispatch });
+      handleApiError(err);
     }
   };
 
   useEffect(() => {
     const getAccounts = async () => {
       try {
-        if (!jwt) {
-          history.push('/');
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: 'You must log in to view that page.',
-          });
+        if (!requireLogin()) {
           return;
         }
 
-        const promiseList = [];
-        const accountsPromise = axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: '/Accounts',
-          headers: {
-            Authorization: `Bearer ${jwt}`,
-          },
-        });
-        promiseList.push(accountsPromise);
+        // Applications are only needed on the edit form, so they are fetched
+        // conditionally and destructured by name rather than by index -- the
+        // old index-based read of the sbcs result was off by one whenever the
+        // applications request was skipped.
+        const [accountsResult, allApplications, sbcsData] = await Promise.all([
+          accountsApi.list(),
+          props.type === 'edit' ? applicationsApi.list() : Promise.resolve([]),
+          sbcsApi.list(),
+        ]);
 
-        if (props.type === 'edit') {
-          const applicationsPromise = axios({
-            method: 'get',
-            baseURL: process.env.REACT_APP_API_BASE_URL,
-            url: '/Applications',
-            headers: {
-              Authorization: `Bearer ${jwt}`,
-            },
-          });
-          promiseList.push(applicationsPromise);
-        }
-
-        const sbcsPromise = await axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: '/Sbcs',
-          headers: {
-            Authorization: `Bearer ${jwt}`,
-          },
-        });
-        promiseList.push(sbcsPromise);
-
-        const promiseAllValues = await Promise.all(promiseList);
-
-        const accountsData = (promiseAllValues[0] && promiseAllValues[0].data) || [];
+        const accountsData = accountsResult || [];
         setAccounts(accountsData);
 
         if (props.type === 'edit') {
-          const allApplications = (promiseAllValues[1] && promiseAllValues[1].data) || [];
-          const accountApplicationsData = allApplications.filter(app => {
+          const accountApplicationsData = (allApplications || []).filter(app => {
             return app.account_sid === props.account_sid;
           });
           setAccountApplications(accountApplicationsData);
         }
-        setSbcs(promiseAllValues[2].data); 
+        setSbcs(sbcsData);
 
         if (props.type === 'setup' && accountsData.length > 1) {
           history.push('/internal/accounts');
@@ -405,23 +352,7 @@ const AccountForm = props => {
         setShowLoader(false);
 
       } catch (err) {
-        if (err.response && err.response.status === 401) {
-          localStorage.removeItem('token');
-          sessionStorage.clear();
-          history.push('/');
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: 'Your session has expired. Please log in and try again.',
-          });
-        } else {
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: (err.response && err.response.data && err.response.data.msg) || 'Something went wrong, please try again.',
-          });
-          console.log(err.response || err);
-        }
+        handleApiError(err);
         setShowLoader(false);
       }
     };
@@ -521,7 +452,7 @@ const AccountForm = props => {
         return;
       }
 
-      const axiosData = {
+      const accountData = {
         name: name.trim(),
         sip_realm: sipRealm.trim() || null,
         registration_hook: {
@@ -542,26 +473,18 @@ const AccountForm = props => {
       };
 
       if (props.type === 'add') {
-        axiosData.service_provider_sid = currentServiceProvider;
+        accountData.service_provider_sid = currentServiceProvider;
       }
 
       if (props.type === 'edit') {
-        axiosData.device_calling_application_sid = deviceCallingApplication || null;
+        accountData.device_calling_application_sid = deviceCallingApplication || null;
       }
 
-      const url = props.type === 'add'
-        ? `/Accounts`
-        : `/Accounts/${accountSid}`;
-
-      await axios({
-        method: props.type === 'add' ? 'post' : 'put',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url,
-        headers: {
-          Authorization: `Bearer ${jwt}`,
-        },
-        data: axiosData,
-      });
+      if (props.type === 'add') {
+        await accountsApi.create(accountData);
+      } else {
+        await accountsApi.update(accountSid, accountData);
+      }
 
       if (props.type === 'setup') {
         isMounted = false;
@@ -581,19 +504,11 @@ const AccountForm = props => {
 
 
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
+      if (err.status === 401) {
         isMounted = false;
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
       } else {
-        setErrorMessage((err.response && err.response.data && err.response.data.msg) || 'Something went wrong, please try again.');
-        console.log(err.response || err);
+        setErrorMessage(displayMessage(err));
+        console.log(err);
       }
     } finally {
       if (isMounted) {

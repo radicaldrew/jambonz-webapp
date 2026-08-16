@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useContext, useRef } from 'react';
 import { useParams, useHistory } from 'react-router-dom';
-import axios from 'axios';
 import styled from "styled-components/macro";
 import { Menu, Dropdown, Tabs, Switch } from "antd";
 
@@ -18,7 +17,15 @@ import TrashButton from '../elements/TrashButton';
 import Loader from '../blocks/Loader';
 import sortSipGateways from '../../helpers/sortSipGateways';
 import Select from '../elements/Select';
-import handleErrors from "../../helpers/handleErrors";
+import {
+  accountsApi,
+  applicationsApi,
+  carriersApi,
+  sbcsApi,
+  serviceProvidersApi,
+  displayMessage,
+} from '../../api';
+import useApiErrorHandler from '../../hooks/useApiErrorHandler';
 import { LinkWithTooltip } from '../elements/Tooltip';
 
 const { TabPane } = Tabs;
@@ -212,7 +219,7 @@ const CarrierForm = (props) => {
   const currentServiceProvider = useContext(ServiceProviderValueContext);
   const history = useHistory();
   const dispatch = useContext(NotificationDispatchContext);
-  const jwt = localStorage.getItem('token');
+  const handleApiError = useApiErrorHandler();
 
   // Refs
   const refName = useRef(null);
@@ -319,91 +326,37 @@ const CarrierForm = (props) => {
     const getAPIData = async () => {
       let isMounted = true;
       try {
-        const promises = [];
-
-        // Get Application Data
-        const applicationPromise = axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: '/Applications',
-          headers: {
-            Authorization: `Bearer ${jwt}`,
-          },
-        });
-        const accountsPromise = axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: '/Accounts',
-          headers: {
-            Authorization: `Bearer ${jwt}`,
-          },
-        });
-        const smppsPromise = axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: '/Smpps',
-          headers: {
-            Authorization: `Bearer ${jwt}`,
-          },
-        });
-        const sbcsPromise = await axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: '/Sbcs',
-          headers: {
-            Authorization: `Bearer ${jwt}`,
-          },
-        });
-        promises.push(applicationPromise); // 0
-        promises.push(accountsPromise); // 1
-        promises.push(smppsPromise); // 2
-        promises.push(sbcsPromise); // 3
+        const promises = [
+          applicationsApi.list(),
+          accountsApi.list(),
+          carriersApi.listSmpps(),
+          sbcsApi.list(),
+        ];
 
         if (type === 'edit') {
-          const carrierPromise = axios({
-            method: 'get',
-            baseURL: process.env.REACT_APP_API_BASE_URL,
-            url: `/VoipCarriers/${voip_carrier_sid}`,
-            headers: {
-              Authorization: `Bearer ${jwt}`,
-            },
-          });
-
-          const sipGatewaysPromise = axios({
-            method: 'get',
-            baseURL: process.env.REACT_APP_API_BASE_URL,
-            url: `/SipGateways?voip_carrier_sid=${voip_carrier_sid}`,
-            headers: {
-              Authorization: `Bearer ${jwt}`,
-            },
-          });
-
-          const smppGatewaysPromise = axios({
-            method: 'get',
-            baseURL: process.env.REACT_APP_API_BASE_URL,
-            url: `/SmppGateways?voip_carrier_sid=${voip_carrier_sid}`,
-            headers: {
-              Authorization: `Bearer ${jwt}`,
-            },
-          });
-
-          promises.push(carrierPromise); // 4
-          promises.push(sipGatewaysPromise); // 5
-          promises.push(smppGatewaysPromise); // 6
+          promises.push(
+            carriersApi.getCarrier(voip_carrier_sid),
+            carriersApi.listSipGateways(voip_carrier_sid),
+            carriersApi.listSmppGateways(voip_carrier_sid),
+          );
         }
 
-        const promiseResponses = await Promise.all(promises);
+        const [
+          applications,
+          accounts,
+          smppsData,
+          sbcsData,
+          carrier,
+          allSipGateways,
+          allSmppGateways,
+        ] = await Promise.all(promises);
 
-        setApplicationValues(promiseResponses[0].data);
-        setAccounts(promiseResponses[1].data);
-        setSmpps(promiseResponses[2].data);
-        setSbcs(promiseResponses[3].data);
+        setApplicationValues(applications);
+        setAccounts(accounts);
+        setSmpps(smppsData);
+        setSbcs(sbcsData);
 
         if (type === 'edit') {
-
-          const carrier = promiseResponses[4].data;
-          const allSipGateways = promiseResponses[5].data;
-          const allSmppGateways = promiseResponses[6].data;
 
           if (!carrier) {
             isMounted = false;
@@ -472,16 +425,9 @@ const CarrierForm = (props) => {
           setDiversion(carrier.diversion || '');
           setCarrierActive(carrier.is_active === 1);
         } else {
-          const result = await axios({
-            method: 'get',
-            baseURL: process.env.REACT_APP_API_BASE_URL,
-            url: `/PredefinedCarriers`,
-            headers: {
-              Authorization: `Bearer ${jwt}`,
-            },
-          });
+          const predefined = await carriersApi.listPredefined();
           setPredefinedCarriers(
-            result.data
+            predefined
               .map((item) => ({
                 ...item,
                 value: item.predefined_carrier_sid,
@@ -494,24 +440,12 @@ const CarrierForm = (props) => {
         }
 
       } catch (err) {
-        if (err.response && err.response.status === 401) {
-          localStorage.clear();
-          sessionStorage.clear();
+        if (err.status === 401) {
           isMounted = false;
-          history.push('/');
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: 'Your session has expired. Please log in and try again.',
-          });
         } else {
           setErrorMessage('Something went wrong, please try again.');
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: (err.response && err.response.data && err.response.data.msg) || 'Unable to get carriers',
-          });
-          console.error(err.response || err);
+          handleApiError(err, { fallbackMessage: 'Unable to get carriers' });
+          console.error(err);
         }
       } finally {
         if (isMounted) {
@@ -1001,65 +935,40 @@ const CarrierForm = (props) => {
       //=============================================================================
       const creatingNewCarrier = type === 'add';
 
-      const method = creatingNewCarrier
-        ? 'post'
-        : 'put';
-
-      const url = creatingNewCarrier
-        ? `ServiceProviders/${currentServiceProvider}/VoipCarriers`
-        : `ServiceProviders/${currentServiceProvider}/VoipCarriers/${carrierSid}`;
+      const carrierData = {
+        name: name.trim() || null,
+        e164_leading_plus: e164 ? 1 : 0,
+        application_sid: application || null,
+        account_sid: accountSid || null,
+        requires_register: register ? 1 : 0,
+        register_username: username ? username.trim() : null,
+        register_password: password ? password : null,
+        register_sip_realm: register ? realm.trim() : null,
+        tech_prefix: techPrefix ? techPrefix.trim() : null,
+        diversion: diversion ? diversion.trim() : null,
+        is_active: carrierActive ? 1 : 0,
+        smpp_system_id: smpp_system_id ? smpp_system_id.trim(): null,
+        smpp_password: smpp_password ? smpp_password.trim(): null,
+        smpp_inbound_system_id: smpp_inbound_system_id ? smpp_inbound_system_id.trim(): null,
+        smpp_inbound_password: smpp_inbound_password ? smpp_inbound_password.trim(): null
+      };
 
       // Create or update carrier
-      const voipCarrier = await axios({
-        method,
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url,
-        headers: {
-          Authorization: `Bearer ${jwt}`,
-        },
-        data: {
-          name: name.trim() || null,
-          e164_leading_plus: e164 ? 1 : 0,
-          application_sid: application || null,
-          account_sid: accountSid || null,
-          requires_register: register ? 1 : 0,
-          register_username: username ? username.trim() : null,
-          register_password: password ? password : null,
-          register_sip_realm: register ? realm.trim() : null,
-          tech_prefix: techPrefix ? techPrefix.trim() : null,
-          diversion: diversion ? diversion.trim() : null,
-          is_active: carrierActive ? 1 : 0,
-          smpp_system_id: smpp_system_id ? smpp_system_id.trim(): null,
-          smpp_password: smpp_password ? smpp_password.trim(): null,
-          smpp_inbound_system_id: smpp_inbound_system_id ? smpp_inbound_system_id.trim(): null,
-          smpp_inbound_password: smpp_inbound_password ? smpp_inbound_password.trim(): null
-        },
-      });
-      const voip_carrier_sid = voipCarrier.data.sid;
+      const voipCarrier = creatingNewCarrier
+        ? await carriersApi.createForServiceProvider(currentServiceProvider, carrierData)
+        : await carriersApi.updateForServiceProvider(currentServiceProvider, carrierSid, carrierData);
+
+      const voip_carrier_sid = voipCarrier.sid;
 
       // get updated gateway info from API in order to delete ones that user has removed from UI
       let sipGatewaysFromAPI;
       let smppGatewaysFromAPI;
       if (!creatingNewCarrier) {
-        let results = await axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: `/SipGateways?voip_carrier_sid=${carrierSid}`,
-          headers: {
-            Authorization: `Bearer ${jwt}`,
-          },
-        });
-        sipGatewaysFromAPI = results.data.filter(s => s.voip_carrier_sid === carrierSid);
+        const sipResults = await carriersApi.listSipGateways(carrierSid);
+        sipGatewaysFromAPI = sipResults.filter(s => s.voip_carrier_sid === carrierSid);
         if(smpps && smpps.length > 0) {
-          results = await axios({
-            method: 'get',
-            baseURL: process.env.REACT_APP_API_BASE_URL,
-            url: `/SmppGateways?voip_carrier_sid=${voip_carrier_sid}`,
-            headers: {
-              Authorization: `Bearer ${jwt}`,
-            },
-          });
-          smppGatewaysFromAPI = results.data.filter(s => s.voip_carrier_sid === carrierSid);
+          const smppResults = await carriersApi.listSmppGateways(voip_carrier_sid);
+          smppGatewaysFromAPI = smppResults.filter(s => s.voip_carrier_sid === carrierSid);
         }
       }
 
@@ -1074,14 +983,6 @@ const CarrierForm = (props) => {
         for (const s of sipGateways) {
           const creatingNewGateway = creatingNewCarrier || s.sip_gateway_sid === '';
 
-          const method = creatingNewGateway
-            ? 'post'
-            : 'put';
-
-          const url = creatingNewGateway
-            ? '/SipGateways'
-            : `/SipGateways/${s.sip_gateway_sid}`;
-
           const data = {
             ipv4: s.ip.trim(),
             port: s.port.toString().trim(),
@@ -1092,32 +993,15 @@ const CarrierForm = (props) => {
 
           if (creatingNewGateway) {
             data.voip_carrier_sid = voip_carrier_sid || carrierSid;
-          }
-
-          const result = await axios({
-            method,
-            baseURL: process.env.REACT_APP_API_BASE_URL,
-            url,
-            headers: {
-              Authorization: `Bearer ${jwt}`,
-            },
-            data,
-          });
-          if (creatingNewGateway) {
-            completedSipGateways.push(result.data.sid);
+            const result = await carriersApi.createSipGateway(data);
+            completedSipGateways.push(result.sid);
+          } else {
+            await carriersApi.updateSipGateway(s.sip_gateway_sid, data);
           }
         };
         if(smpps && smpps.length > 0) {
           for (const s of smppGateways) {
             const creatingNewGateway = creatingNewCarrier || s.smpp_gateway_sid === '';
-
-            const method = creatingNewGateway
-              ? 'post'
-              : 'put';
-
-            const url = creatingNewGateway
-              ? '/SmppGateways'
-              : `/SmppGateways/${s.smpp_gateway_sid}`;
 
             const data = {
               ipv4: s.ipv4.trim(),
@@ -1131,56 +1015,26 @@ const CarrierForm = (props) => {
 
             if (creatingNewGateway) {
               data.voip_carrier_sid = voip_carrier_sid || carrierSid;
-            }
-
-            const result = await axios({
-              method,
-              baseURL: process.env.REACT_APP_API_BASE_URL,
-              url,
-              headers: {
-                Authorization: `Bearer ${jwt}`,
-              },
-              data,
-            });
-            if (creatingNewGateway) {
-              completedSmppGateways.push(result.data.sid);
+              const result = await carriersApi.createSmppGateway(data);
+              completedSmppGateways.push(result.sid);
+            } else {
+              await carriersApi.updateSmppGateway(s.smpp_gateway_sid, data);
             }
           }
         }
       } catch (err) {
-        if (completedSipGateways.length) {
-          for (const sid of completedSipGateways) {
-            await axios({
-              method: 'delete',
-              baseURL: process.env.REACT_APP_API_BASE_URL,
-              url: `/SipGateways/${sid}`,
-              headers: {
-                Authorization: `Bearer ${jwt}`,
-              },
-            });
-          }
+        // Roll back everything this submit created so a partial carrier is
+        // not left behind.
+        for (const sid of completedSipGateways) {
+          await carriersApi.removeSipGateway(sid);
         }
         if(smpps && smpps.length > 0) {
           for (const sid of completedSmppGateways) {
-            await axios({
-              method: 'delete',
-              baseURL: process.env.REACT_APP_API_BASE_URL,
-              url: `/SmppGateways/${sid}`,
-              headers: {
-                Authorization: `Bearer ${jwt}`,
-              },
-            });
+            await carriersApi.removeSmppGateway(sid);
           }
         }
         if (voip_carrier_sid) {
-          await axios({
-            method: 'delete',
-            baseURL: process.env.REACT_APP_API_BASE_URL,
-            url: `/VoipCarriers/${voip_carrier_sid}`,
-            headers: {
-              Authorization: `Bearer ${jwt}`,
-            },
-          });
+          await carriersApi.remove(voip_carrier_sid);
         }
         throw err;
       }
@@ -1190,28 +1044,14 @@ const CarrierForm = (props) => {
         for (const remote of sipGatewaysFromAPI) {
           const match = sipGateways.filter(local => local.sip_gateway_sid === remote.sip_gateway_sid);
           if (!match.length) {
-            await axios({
-              method: 'delete',
-              baseURL: process.env.REACT_APP_API_BASE_URL,
-              url: `/SipGateways/${remote.sip_gateway_sid}`,
-              headers: {
-                Authorization: `Bearer ${jwt}`,
-              },
-            });
+            await carriersApi.removeSipGateway(remote.sip_gateway_sid);
           }
         }
         if(smpps && smpps.length > 0) {
           for (const remote of smppGatewaysFromAPI) {
             const match = smppGateways.filter(local => local.smpp_gateway_sid === remote.smpp_gateway_sid);
             if (!match.length) {
-              await axios({
-                method: 'delete',
-                baseURL: process.env.REACT_APP_API_BASE_URL,
-                url: `/SmppGateways/${remote.smpp_gateway_sid}`,
-                headers: {
-                  Authorization: `Bearer ${jwt}`,
-                },
-              });
+              await carriersApi.removeSmppGateway(remote.smpp_gateway_sid);
             }
           }
         }
@@ -1233,19 +1073,11 @@ const CarrierForm = (props) => {
       });
 
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.clear();
-        sessionStorage.clear();
+      if (err.status === 401) {
         isMounted = false;
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
       } else {
-        setErrorMessage((err.response && err.response.data && err.response.data.msg) || 'Something went wrong, please try again.');
-        console.error(err.response || err);
+        setErrorMessage(displayMessage(err));
+        console.error(err);
       }
     } finally {
       if (isMounted) {
@@ -1260,20 +1092,14 @@ const CarrierForm = (props) => {
       setShowLoader(true);
       setErrorMessage("");
 
-      const result = await axios({
-        method: 'post',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/ServiceProviders/${currentServiceProvider}/PredefinedCarriers/${value}`,
-        headers: {
-          Authorization: `Bearer ${jwt}`,
-        },
-      });
-
-      const { sid } = result.data;
+      const { sid } = await serviceProvidersApi.addPredefinedCarrier(
+        currentServiceProvider,
+        value,
+      );
 
       history.push(`/internal/carriers/${sid}/edit`);
     } catch (err) {
-      handleErrors({ err, history, dispatch, setErrorMessage });
+      handleApiError(err, { setErrorMessage });
     } finally {
       if (isMounted) {
         setShowLoader(false);
