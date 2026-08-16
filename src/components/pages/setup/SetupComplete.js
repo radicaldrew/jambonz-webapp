@@ -1,26 +1,19 @@
-import React, { useEffect, useContext } from 'react';
+import React, { useEffect } from 'react';
 import { useHistory } from 'react-router-dom';
-import { NotificationDispatchContext } from '../../../contexts/NotificationContext';
+import useRequireLogin from '../../../hooks/useRequireLogin';
 import SetupTemplate from '../../templates/SetupTemplate';
 import Button from '../../elements/Button';
 
 const SetupComplete = () => {
   const history = useHistory();
-  const dispatch = useContext(NotificationDispatchContext);
+  const requireLogin = useRequireLogin();
   useEffect(() => {
     document.title = `Setup Complete | Jambonz | Open Source CPAAS`;
   });
 
   useEffect(() => {
-    if (!localStorage.getItem('token')) {
-      history.push('/');
-      dispatch({
-        type: 'ADD',
-        level: 'error',
-        message: 'You must log in to view that page.',
-      });
-    }
-  }, [history, dispatch]);
+    requireLogin();
+  }, [requireLogin]);
 
   return (
     <SetupTemplate

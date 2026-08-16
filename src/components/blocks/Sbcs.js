@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useContext } from 'react';
-import axios from 'axios';
+import React, { useState, useEffect } from 'react';
 import styled from 'styled-components';
-import { useHistory } from 'react-router-dom';
-import { NotificationDispatchContext } from '../../contexts/NotificationContext';
+import { sbcsApi } from '../../api';
+import useApiErrorHandler from '../../hooks/useApiErrorHandler';
+import useRequireLogin from '../../hooks/useRequireLogin';
 // import { ServiceProviderValueContext } from '../../contexts/ServiceProviderContext';
 
 const Container = styled.div`
@@ -19,50 +19,20 @@ const Container = styled.div`
 `;
 
 const Sbcs = props => {
-  let history = useHistory();
-  const dispatch = useContext(NotificationDispatchContext);
+  const handleApiError = useApiErrorHandler();
+  const requireLogin = useRequireLogin();
   // const currentServiceProvider = useContext(ServiceProviderValueContext);
   const [ sbcs, setSbcs ] = useState('');
   useEffect(() => {
     const getAPIData = async () => {
       try {
-        if (!localStorage.getItem('token')) {
-          history.push('/');
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: 'You must log in to view that page.',
-          });
+        if (!requireLogin()) {
           return;
         }
-        const sbcResults = await axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          // url: `/Sbcs?service_provider_sid=${currentServiceProvider}`,
-          url: '/Sbcs',
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem('token')}`,
-          },
-        });
-        setSbcs(sbcResults.data);
+        // setSbcs(await sbcsApi.listForServiceProvider(currentServiceProvider));
+        setSbcs(await sbcsApi.list());
       } catch (err) {
-        if (err.response && err.response.status === 401) {
-          localStorage.removeItem('token');
-          sessionStorage.clear();
-          history.push('/');
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: 'Your session has expired. Please log in and try again.',
-          });
-        } else {
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: (err.response && err.response.data && err.response.data.msg) || 'Something went wrong, please try again.',
-          });
-          console.log(err.response || err);
-        }
+        handleApiError(err);
       }
     };
     getAPIData();

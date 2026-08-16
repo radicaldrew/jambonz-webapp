@@ -1,7 +1,15 @@
 import React, { useState, useEffect, useContext, useRef } from 'react';
 import { useHistory } from 'react-router-dom';
-import axios from 'axios';
 import { NotificationDispatchContext } from '../../contexts/NotificationContext';
+import {
+  accountsApi,
+  applicationsApi,
+  msTeamsTenantsApi,
+  serviceProvidersApi,
+  displayMessage,
+} from '../../api';
+import useApiErrorHandler from '../../hooks/useApiErrorHandler';
+import useRequireLogin from '../../hooks/useRequireLogin';
 import Form from '../elements/Form';
 import Input from '../elements/Input';
 import Label from '../elements/Label';
@@ -15,6 +23,8 @@ const MsTeamsTenantForm = props => {
 
   let history = useHistory();
   const dispatch = useContext(NotificationDispatchContext);
+  const handleApiError = useApiErrorHandler();
+  const requireLogin = useRequireLogin();
 
   // Refs
   const refDomainName = useRef(null);
@@ -42,70 +52,32 @@ const MsTeamsTenantForm = props => {
   useEffect(() => {
     const getAPIData = async () => {
       try {
-        if (!localStorage.getItem('token')) {
-          history.push('/');
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: 'You must log in to view that page.',
-          });
+        if (!requireLogin()) {
           return;
         }
 
-        const tenantsPromise = axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: '/MicrosoftTeamsTenants',
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem('token')}`,
-          },
-        });
-        const accountsPromise = axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: '/Accounts',
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem('token')}`,
-          },
-        });
-        const applicationsPromise = axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: '/Applications',
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem('token')}`,
-          },
-        });
-
         const promises = [
-          tenantsPromise,
-          accountsPromise,
-          applicationsPromise,
+          msTeamsTenantsApi.list(),
+          accountsApi.list(),
+          applicationsApi.list(),
         ];
 
         if (props.type === 'add') {
-          promises.push(axios({
-            method: 'get',
-            baseURL: process.env.REACT_APP_API_BASE_URL,
-            url: '/ServiceProviders',
-            headers: {
-              Authorization: `Bearer ${localStorage.getItem('token')}`,
-            },
-          }));
+          promises.push(serviceProvidersApi.list());
         }
 
-        const promiseAllValues = await Promise.all(promises);
-
-        const tenants      = promiseAllValues[0].data;
-        const accounts     = promiseAllValues[1].data;
-        const applications = promiseAllValues[2].data;
+        const [
+          tenants,
+          accounts,
+          applications,
+          serviceProviders,
+        ] = await Promise.all(promises);
 
         setTenants(tenants);
         setAccountValues(accounts);
         setApplicationValues(applications);
 
         if (props.type === 'add') {
-          const serviceProviders = promiseAllValues[3].data;
           setServiceProviderSid(serviceProviders[0].service_provider_sid);
         }
 
@@ -145,23 +117,7 @@ const MsTeamsTenantForm = props => {
 
         setShowLoader(false);
       } catch (err) {
-        if (err.response && err.response.status === 401) {
-          localStorage.removeItem('token');
-          sessionStorage.clear();
-          history.push('/');
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: 'Your session has expired. Please log in and try again.',
-          });
-        } else {
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: (err.response && err.response.data && err.response.data.msg) || 'Something went wrong, please try again.',
-          });
-          console.log(err.response || err);
-        }
+        handleApiError(err);
         setShowLoader(false);
       }
     };
@@ -227,14 +183,6 @@ const MsTeamsTenantForm = props => {
       //=============================================================================
       // Submit
       //=============================================================================
-      const method = props.type === 'add'
-        ? 'post'
-        : 'put';
-
-      const url = props.type === 'add'
-        ? `/MicrosoftTeamsTenants`
-        : `/MicrosoftTeamsTenants/${props.ms_teams_tenant_sid}`;
-
       const data = {
         tenant_fqdn: domainName.trim(),
         account_sid: account,
@@ -243,17 +191,10 @@ const MsTeamsTenantForm = props => {
 
       if (props.type === 'add') {
         data.service_provider_sid = serviceProviderSid;
+        await msTeamsTenantsApi.create(data);
+      } else {
+        await msTeamsTenantsApi.update(props.ms_teams_tenant_sid, data);
       }
-
-      await axios({
-        method,
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-        data
-      });
 
       const dispatchMessage = props.type === 'add'
         ? 'Tenant created successfully'
@@ -268,11 +209,8 @@ const MsTeamsTenantForm = props => {
       isMounted = false;
       history.push('/internal/ms-teams-tenants');
     } catch (err) {
-      setErrorMessage(
-        (err.response && err.response.data && err.response.data.msg) ||
-        'Something went wrong, please try again.'
-      );
-      console.log(err.response || err);
+      setErrorMessage(displayMessage(err));
+      console.log(err);
     } finally {
       if (isMounted) {
         setShowLoader(false);

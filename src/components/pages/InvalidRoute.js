@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import styled from 'styled-components/macro';
+import { session } from '../../api';
 import SetupTemplate from '../templates/SetupTemplate';
 import InternalTemplate from '../templates/InternalTemplate';
 import Link from '../elements/Link';
@@ -12,7 +13,7 @@ const Container = styled.div`
 const InvalidRoute = () => {
   const [ isLoggedIn, setIsLoggedIn ] = useState(false);
   useEffect(() => {
-    if (localStorage.getItem('token')) {
+    if (session.isAuthenticated()) {
       setIsLoggedIn(true);
     }
   }, [isLoggedIn]);

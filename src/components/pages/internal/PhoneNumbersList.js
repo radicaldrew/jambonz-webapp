@@ -1,16 +1,20 @@
 import React, { useState, useEffect, useContext, useCallback } from 'react';
-import axios from 'axios';
-import { useHistory } from 'react-router-dom';
-import { NotificationDispatchContext } from '../../../contexts/NotificationContext';
 import InternalTemplate from '../../templates/InternalTemplate';
 import TableContent from '../../blocks/TableContent.js';
 import phoneNumberFormat from '../../../helpers/phoneNumberFormat';
 import { ServiceProviderValueContext } from '../../../contexts/ServiceProviderContext';
+import {
+  phoneNumbersApi,
+  serviceProvidersApi,
+  displayMessage,
+} from '../../../api';
+import useApiErrorHandler from '../../../hooks/useApiErrorHandler';
+import useRequireLogin from '../../../hooks/useRequireLogin';
 
 const PhoneNumbersList = () => {
-  let history = useHistory();
-  const dispatch = useContext(NotificationDispatchContext);
   const currentServiceProvider = useContext(ServiceProviderValueContext);
+  const handleApiError = useApiErrorHandler();
+  const requireLogin = useRequireLogin();
 
   useEffect(() => {
     document.title = `Phone Number Routing | Jambonz | Open Source CPAAS`;
@@ -21,58 +25,21 @@ const PhoneNumbersList = () => {
   //=============================================================================
   const getPhoneNumbers = useCallback(async () => {
     try {
-      if (!localStorage.getItem('token')) {
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'You must log in to view that page.',
-        });
+      if (!requireLogin()) {
         return;
       }
       if(!currentServiceProvider) return [];
-      const phoneNumbersPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/ServiceProviders/${currentServiceProvider}/PhoneNumbers`,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-      const accountsPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/ServiceProviders/${currentServiceProvider}/Accounts`,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-      const applicationsPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/ServiceProviders/${currentServiceProvider}/Applications`,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-      const sipTrunksPromise = axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/ServiceProviders/${currentServiceProvider}/VoipCarriers`,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-      const promiseAllValues = await Promise.all([
-        phoneNumbersPromise,
-        accountsPromise,
-        applicationsPromise,
-        sipTrunksPromise,
+      const [
+        phoneNumbers,
+        accounts,
+        applications,
+        sipTrunks,
+      ] = await Promise.all([
+        serviceProvidersApi.listPhoneNumbers(currentServiceProvider),
+        serviceProvidersApi.listAccounts(currentServiceProvider),
+        serviceProvidersApi.listApplications(currentServiceProvider),
+        serviceProvidersApi.listVoipCarriers(currentServiceProvider),
       ]);
-      const phoneNumbers = promiseAllValues[0].data;
-      const accounts     = promiseAllValues[1].data;
-      const applications = promiseAllValues[2].data;
-      const sipTrunks    = promiseAllValues[3].data;
 
       // sort all applications and store to state for use in bulk editing
       const allApplications = [...applications, ];
@@ -106,25 +73,9 @@ const PhoneNumbersList = () => {
       });
       return(combinedData);
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
-      } else {
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: (err.response && err.response.data && err.response.data.msg) || 'Unable to get phone number data',
-        });
-        console.log(err.response || err);
-      }
+      handleApiError(err, { fallbackMessage: 'Unable to get phone number data' });
     }
-  }, [currentServiceProvider, dispatch, history]);
+  }, [currentServiceProvider, handleApiError, requireLogin]);
 
   //=============================================================================
   // Delete phone number
@@ -139,38 +90,17 @@ const PhoneNumbersList = () => {
   };
   const deletePhoneNumber = async phoneNumber => {
     try {
-      if (!localStorage.getItem('token')) {
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'You must log in to view that page.',
-        });
+      if (!requireLogin()) {
         return;
       }
-      await axios({
-        method: 'delete',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/PhoneNumbers/${phoneNumber.sid}`,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
+      await phoneNumbersApi.remove(phoneNumber.sid);
       return 'success';
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
-      } else {
-        console.log(err.response || err);
-        return ((err.response && err.response.data && err.response.data.msg) || 'Unable to delete phone number');
+      if (err.status === 401) {
+        return;
       }
+      console.log(err);
+      return displayMessage(err, 'Unable to delete phone number');
     }
   };
 
@@ -180,47 +110,16 @@ const PhoneNumbersList = () => {
   const [ applications, setApplications ] = useState([]);
   const handleBulkEditApplications = async (phoneNumberSids, application) => {
     try {
-      if (!localStorage.getItem('token')) {
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'You must log in to view that page.',
-        });
+      if (!requireLogin()) {
         return;
       }
-      for (const sid of phoneNumberSids) {
-        await axios({
-          method: 'put',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: `/PhoneNumbers/${sid}`,
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem('token')}`,
-          },
-          data: {
-            application_sid: application.application_sid,
-          }
-        });
-      }
+      await phoneNumbersApi.assignApplication(
+        phoneNumberSids,
+        application.application_sid,
+      );
       return true;
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
-      } else {
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: (err.response && err.response.data && err.response.data.msg) || 'Something went wrong, please try again.',
-        });
-        console.log(err.response || err);
-      }
+      handleApiError(err);
       return false;
     }
   };

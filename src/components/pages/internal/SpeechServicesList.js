@@ -1,16 +1,20 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 import React, { useContext, useState, useEffect } from 'react';
-import { useHistory, useLocation } from 'react-router-dom';
-import axios from 'axios';
+import { useLocation } from 'react-router-dom';
 import styled from 'styled-components/macro';
 
-import { NotificationDispatchContext } from '../../../contexts/NotificationContext';
-import handleErrors from '../../../helpers/handleErrors';
 import InternalTemplate from '../../templates/InternalTemplate';
 import TableContent from '../../../components/blocks/TableContent';
 import { ServiceProviderValueContext } from '../../../contexts/ServiceProviderContext';
 import InputGroup from '../../../components/elements/InputGroup';
 import Select from '../../../components/elements/Select';
+import {
+  serviceProvidersApi,
+  speechServicesApi,
+  displayMessage,
+} from '../../../api';
+import useApiErrorHandler from '../../../hooks/useApiErrorHandler';
+import useRequireLogin from '../../../hooks/useRequireLogin';
 
 const FilterLabel = styled.span`
   color: #231f20;
@@ -41,10 +45,9 @@ const AccountSelect = styled(Select)`
 `;
 
 const SpeechServicesList = () => {
-  let history = useHistory();
-  const dispatch = useContext(NotificationDispatchContext);
   const currentServiceProvider = useContext(ServiceProviderValueContext);
-  const jwt = localStorage.getItem('token');
+  const handleApiError = useApiErrorHandler();
+  const requireLogin = useRequireLogin();
   const location = useLocation();
   const locationAccountSid = new URLSearchParams(location.search).get('account_sid');
 
@@ -58,22 +61,13 @@ const SpeechServicesList = () => {
     if (currentServiceProvider) {
       const getAccounts = async () => {
         try {
-          const accountResponse = await axios({
-            method: "get",
-            baseURL: process.env.REACT_APP_API_BASE_URL,
-            url: `/ServiceProviders/${currentServiceProvider}/Accounts`,
-            headers: {
-              Authorization: `Bearer ${jwt}`,
-            },
-          });
-
-          setAccountList((accountResponse.data || []).sort((a, b) => a.name.localeCompare(b.name)));
+          setAccountList(await serviceProvidersApi.listAccountsSorted(currentServiceProvider));
 
           if (locationAccountSid) {
             setAccountSid(locationAccountSid);
           }
         } catch (err) {
-          handleErrors({ err, history, dispatch });
+          handleApiError(err);
         }
       };
 
@@ -88,48 +82,30 @@ const SpeechServicesList = () => {
   //=============================================================================
   const getSpeechServices = async () => {
     try {
-      if (!jwt) {
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'You must log in to view that page.',
-        });
+      if (!requireLogin()) {
         return;
       }
 
       if(!currentServiceProvider) return [];
 
-      const speechApiUrl = accountSid ? 
-        `/Accounts/${accountSid}/SpeechCredentials` : 
-        `/ServiceProviders/${currentServiceProvider}/SpeechCredentials`;
-      const speechServices = await axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: speechApiUrl,
-        headers: {
-          Authorization: `Bearer ${jwt}`,
-        },
-      });
+      const speechServices = accountSid
+        ? await speechServicesApi.listForAccount(accountSid)
+        : await speechServicesApi.listForServiceProvider(currentServiceProvider);
 
-      const credentialTestPromises = speechServices.data.map(s => {
+      const credentialTestPromises = speechServices.map(s => {
         if (s.use_for_stt || s.use_for_tts) {
-          return axios({
-            method: 'get',
-            baseURL: process.env.REACT_APP_API_BASE_URL,
-            url: `/ServiceProviders/${currentServiceProvider}/SpeechCredentials/${s.speech_credential_sid}/test`,
-            headers: {
-              Authorization: `Bearer ${jwt}`,
-            },
-          });
+          return speechServicesApi.test(
+            currentServiceProvider,
+            s.speech_credential_sid,
+          );
         }
         return null;
       });
 
       const testResposes = await Promise.all(credentialTestPromises);
 
-      const cleanedUpSpeechServices = speechServices.data.map((s, i) => {
-        const testResults = testResposes[i] && testResposes[i].data;
+      const cleanedUpSpeechServices = speechServices.map((s, i) => {
+        const testResults = testResposes[i];
 
         let content = null;
         let title = null;
@@ -207,7 +183,7 @@ const SpeechServicesList = () => {
       });
       return(cleanedUpSpeechServices);
     } catch (err) {
-      handleErrors({ err, history, dispatch, fallbackMessage: 'Unable to get speech services' });
+      handleApiError(err, { fallbackMessage: 'Unable to get speech services' });
     }
   };
 
@@ -223,40 +199,19 @@ const SpeechServicesList = () => {
   };
   const deleteSpeechService = async speechServiceToDelete => {
     try {
-      if (!jwt) {
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'You must log in to view that page.',
-        });
+      if (!requireLogin()) {
         return;
       }
 
       // Delete speech service
-      await axios({
-        method: 'delete',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/ServiceProviders/${currentServiceProvider}/SpeechCredentials/${speechServiceToDelete.sid}`,
-        headers: {
-          Authorization: `Bearer ${jwt}`,
-        },
-      });
+      await speechServicesApi.remove(currentServiceProvider, speechServiceToDelete.sid);
       return 'success';
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.clear();
-        sessionStorage.clear();
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
-      } else {
-        console.error(err.response || err);
-        return ((err.response && err.response.data && err.response.data.msg) || 'Unable to delete speech service');
+      if (err.status === 401) {
+        return;
       }
+      console.error(err);
+      return displayMessage(err, 'Unable to delete speech service');
     }
   };
 

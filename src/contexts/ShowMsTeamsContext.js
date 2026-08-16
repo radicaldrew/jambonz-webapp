@@ -1,5 +1,5 @@
 import React, { useState, createContext, useContext } from 'react';
-import axios from 'axios';
+import { serviceProvidersApi, displayMessage } from '../api';
 import { NotificationDispatchContext } from './NotificationContext';
 
 export const ShowMsTeamsStateContext = createContext();
@@ -11,28 +11,15 @@ export function ShowMsTeamsProvider(props) {
 
   const getMsTeamsData = async () => {
     try {
-      const serviceProvidersResponse = await axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: '/ServiceProviders',
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
-
-      if (serviceProvidersResponse.data[0].ms_teams_fqdn) {
-        setShowMsTeams(true);
-      } else {
-        setShowMsTeams(false);
-      }
-
+      const serviceProviders = await serviceProvidersApi.list();
+      setShowMsTeams(Boolean(serviceProviders[0].ms_teams_fqdn));
     } catch (err) {
       dispatch({
         type: 'ADD',
         level: 'error',
-        message: (err.response && err.response.data && err.response.data.msg) || 'Something went wrong, please try again.',
+        message: displayMessage(err),
       });
-      console.log(err.response || err);
+      console.log(err);
     }
   };
 

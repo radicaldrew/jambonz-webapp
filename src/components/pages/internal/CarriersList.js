@@ -1,17 +1,21 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 import React, { useEffect, useContext, useState } from 'react';
-import axios from 'axios';
-import { useHistory, useLocation } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import styled from 'styled-components/macro';
 
-import { NotificationDispatchContext } from '../../../contexts/NotificationContext';
 import InternalTemplate from '../../templates/InternalTemplate';
 import TableContent from '../../blocks/TableContent.js';
 import sortSipGateways from '../../../helpers/sortSipGateways';
 import { ServiceProviderValueContext } from '../../../contexts/ServiceProviderContext';
 import InputGroup from '../../../components/elements/InputGroup';
 import Select from '../../../components/elements/Select';
-import handleErrors from '../../../helpers/handleErrors';
+import {
+  carriersApi,
+  serviceProvidersApi,
+  displayMessage,
+} from '../../../api';
+import useApiErrorHandler from '../../../hooks/useApiErrorHandler';
+import useRequireLogin from '../../../hooks/useRequireLogin';
 
 const FilterLabel = styled.span`
   color: #231f20;
@@ -42,9 +46,9 @@ const AccountSelect = styled(Select)`
 `;
 
 const CarriersList = () => {
-  let history = useHistory();
-  const dispatch = useContext(NotificationDispatchContext);
   const currentServiceProvider = useContext(ServiceProviderValueContext);
+  const handleApiError = useApiErrorHandler();
+  const requireLogin = useRequireLogin();
   const location = useLocation();
   const locationAccountSid = new URLSearchParams(location.search).get('account_sid');
 
@@ -62,22 +66,15 @@ const CarriersList = () => {
     if (currentServiceProvider) {
       const getAccounts = async () => {
         try {
-          const accountResponse = await axios({
-            method: "get",
-            baseURL: process.env.REACT_APP_API_BASE_URL,
-            url: `/ServiceProviders/${currentServiceProvider}/Accounts`,
-            headers: {
-              Authorization: `Bearer ${localStorage.getItem('token')}`,
-            },
-          });
+          const accounts = await serviceProvidersApi.listAccountsSorted(currentServiceProvider);
 
           if (locationAccountSid) {
             setAccountSid(locationAccountSid);
           }
 
-          setAccountList((accountResponse.data || []).sort((a, b) => a.name.localeCompare(b.name)));
+          setAccountList(accounts);
         } catch (err) {
-          handleErrors({ err, history, dispatch });
+          handleApiError(err);
         }
       };
 
@@ -92,43 +89,22 @@ const CarriersList = () => {
   //=============================================================================
   const getCarriers = async () => {
     try {
-      if (!localStorage.getItem('token')) {
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'You must log in to view that page.',
-        });
+      if (!requireLogin()) {
         return;
       }
       if(!currentServiceProvider) return [];
       if (!accountList.length) return [];
       // Get all SIP trunks
-      const trunkResults = await axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/ServiceProviders/${currentServiceProvider}/VoipCarriers`,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
+      const trunks = await serviceProvidersApi.listVoipCarriers(currentServiceProvider);
 
-      const trunkResultsFiltered = accountSid ? 
-        trunkResults.data.filter(t => t.account_sid === accountSid) : 
-        trunkResults.data.filter(t => t.account_sid === null);
+      const trunkResultsFiltered = accountSid ?
+        trunks.filter(t => t.account_sid === accountSid) :
+        trunks.filter(t => t.account_sid === null);
 
       // Add appropriate gateways to each trunk
       const trunkMap = {};
       for (const t of trunkResultsFiltered) {
-        const gws = await axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: `/SipGateways?voip_carrier_sid=${t.voip_carrier_sid}`,
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem('token')}`,
-          },
-        });
-        trunkMap[t.voip_carrier_sid] = gws.data;
+        trunkMap[t.voip_carrier_sid] = await carriersApi.listSipGateways(t.voip_carrier_sid);
       }
 
       const trunksWithGateways = trunkResultsFiltered.map(t => {
@@ -154,23 +130,7 @@ const CarriersList = () => {
       }));
       return(simplifiedCarriers);
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
-      } else {
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: (err.response && err.response.data && err.response.data.msg) || 'Unable to get SIP trunk data',
-        });
-        console.log(err.response || err);
-      }
+      handleApiError(err, { fallbackMessage: 'Unable to get SIP trunk data' });
     }
   };
 
@@ -190,50 +150,22 @@ const CarriersList = () => {
   };
   const deleteCarrier = async carrierToDelete => {
     try {
-      if (!localStorage.getItem('token')) {
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'You must log in to view that page.',
-        });
+      if (!requireLogin()) {
         return;
       }
       // delete associated gateways
       for (const sid of carrierToDelete.gatewaysSid) {
-        await axios({
-          method: 'delete',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: `/SipGateways/${sid}`,
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem('token')}`,
-          },
-        });
-      };
+        await carriersApi.removeSipGateway(sid);
+      }
       // delete sip trunk
-      await axios({
-        method: 'delete',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/VoipCarriers/${carrierToDelete.sid}`,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-      });
+      await carriersApi.remove(carrierToDelete.sid);
       return 'success';
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
-      } else {
-        console.log(err.response || err);
-        return ((err.response && err.response.data && err.response.data.msg) || 'Unable to delete SIP trunk');
+      if (err.status === 401) {
+        return;
       }
+      console.log(err);
+      return displayMessage(err, 'Unable to delete SIP trunk');
     }
   };
 

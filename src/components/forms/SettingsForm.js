@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useContext, useRef } from 'react';
 import { useHistory } from 'react-router-dom';
-import axios from 'axios';
 import styled from 'styled-components';
 import { NotificationDispatchContext } from '../../contexts/NotificationContext';
 import { ShowMsTeamsDispatchContext } from '../../contexts/ShowMsTeamsContext';
@@ -14,7 +13,9 @@ import Button from '../elements/Button';
 import Loader from '../blocks/Loader';
 import Modal from '../blocks/Modal';
 import { ServiceProviderValueContext } from '../../contexts/ServiceProviderContext';
-import handleErrors from "../../helpers/handleErrors";
+import { serviceProvidersApi, displayMessage } from '../../api';
+import useApiErrorHandler from '../../hooks/useApiErrorHandler';
+import useRequireLogin from '../../hooks/useRequireLogin';
 
 const Td = styled.td`
   padding: 0.5rem 0;
@@ -34,6 +35,8 @@ const SettingsForm = () => {
   const dispatch = useContext(NotificationDispatchContext);
   const refreshMsTeamsData = useContext(ShowMsTeamsDispatchContext);
   const currentServiceProvider = useContext(ServiceProviderValueContext);
+  const handleApiError = useApiErrorHandler();
+  const requireLogin = useRequireLogin();
 
   // Refs
   const refEnableMsTeams = useRef(null);
@@ -62,26 +65,11 @@ const SettingsForm = () => {
   useEffect(() => {
     const getSettingsData = async () => {
       try {
-        if (!localStorage.getItem('token')) {
-          history.push('/');
-          dispatch({
-            type: 'ADD',
-            level: 'error',
-            message: 'You must log in to view that page.',
-          });
+        if (!requireLogin()) {
           return;
         }
 
-        const serviceProvidersResponse = await axios({
-          method: 'get',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: `/ServiceProviders`,
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem('token')}`,
-          },
-        });
-
-        const sps = serviceProvidersResponse.data;
+        const sps = await serviceProvidersApi.list();
         const sp = sps.find(s => s.service_provider_sid === currentServiceProvider);
 
         setServiceProviders(sps);
@@ -90,7 +78,7 @@ const SettingsForm = () => {
         setEnableMsTeams(sp.ms_teams_fqdn ? true : false);
         setSbcDomainName(sp.ms_teams_fqdn || '');
       } catch (err) {
-        handleErrors({ err, history, dispatch });
+        handleApiError(err);
       } finally {
         setShowLoader(false);
       }
@@ -117,27 +105,20 @@ const SettingsForm = () => {
   const handleDelete = () => {
     setErrorMessage('');
 
-    axios({
-      method: 'delete',
-      baseURL: process.env.REACT_APP_API_BASE_URL,
-      url: `/ServiceProviders/${serviceProviderSid}`,
-      headers: {
-        Authorization: `Bearer ${localStorage.getItem('token')}`,
-      },
-    })
-    .then(() => {
-      setConfirmDelete(false);
-      setErrorMessage('');
-      history.push('/internal/accounts');
-      dispatch({
-        type: 'ADD',
-        level: 'success',
-        message: 'Service Provider Deleted'
+    serviceProvidersApi.remove(serviceProviderSid)
+      .then(() => {
+        setConfirmDelete(false);
+        setErrorMessage('');
+        history.push('/internal/accounts');
+        dispatch({
+          type: 'ADD',
+          level: 'success',
+          message: 'Service Provider Deleted'
+        });
+      })
+      .catch(err => {
+        setErrorMessage(displayMessage(err));
       });
-    })
-    .catch((error) => {
-      setErrorMessage(error.response.data.msg);
-    });
   };
 
   const handleSubmit = async (e) => {
@@ -206,15 +187,7 @@ const SettingsForm = () => {
         name: serviceProviderName.trim(),
       };
 
-      await axios({
-        method: 'put',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: `/ServiceProviders/${serviceProviderSid}`,
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`,
-        },
-        data,
-      });
+      await serviceProvidersApi.update(serviceProviderSid, data);
 
       refreshMsTeamsData();
 
@@ -230,19 +203,11 @@ const SettingsForm = () => {
       });
 
     } catch (err) {
-      if (err.response && err.response.status === 401) {
-        localStorage.removeItem('token');
-        sessionStorage.clear();
+      if (err.status === 401) {
         isMounted = false;
-        history.push('/');
-        dispatch({
-          type: 'ADD',
-          level: 'error',
-          message: 'Your session has expired. Please log in and try again.',
-        });
       } else {
-        setErrorMessage((err.response && err.response.data && err.response.data.msg) || 'Something went wrong, please try again.');
-        console.log(err.response || err);
+        setErrorMessage(displayMessage(err));
+        console.log(err);
       }
     } finally {
       if (isMounted) {

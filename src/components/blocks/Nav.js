@@ -1,6 +1,5 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 import React, { useContext, useEffect, useState, useRef } from 'react';
-import axios from 'axios';
 import { useHistory, useLocation } from 'react-router-dom';
 import styled from 'styled-components/macro';
 import { NotificationDispatchContext } from '../../contexts/NotificationContext';
@@ -11,7 +10,8 @@ import Form from '../elements/Form';
 import Input from '../elements/Input';
 import Modal from '../blocks/Modal';
 import FormError from '../blocks/FormError';
-import handleErrors from "../../helpers/handleErrors";
+import useApiErrorHandler from "../../hooks/useApiErrorHandler";
+import { serviceProvidersApi, session } from '../../api';
 import { Link as ReactRouterLink } from 'react-router-dom';
 import { ServiceProviderValueContext, ServiceProviderMethodContext } from '../../contexts/ServiceProviderContext';
 import LogoJambong from "../../images/LogoJambong.svg";
@@ -71,6 +71,7 @@ const Nav = () => {
   const history = useHistory();
   const location = useLocation();
   const dispatch = useContext(NotificationDispatchContext);
+  const handleApiError = useApiErrorHandler();
   const currentServiceProvider = useContext(ServiceProviderValueContext);
   const setCurrentServiceProvider = useContext(ServiceProviderMethodContext);
   const [serviceProviders, setServiceProviders] = useState([]);
@@ -83,8 +84,7 @@ const Nav = () => {
   const refServiceProvider = useRef(null);
 
   const logOut = () => {
-    localStorage.removeItem('token');
-    sessionStorage.clear();
+    session.clearSession();
     history.push('/');
     dispatch({
       type: 'ADD',
@@ -102,26 +102,16 @@ const Nav = () => {
   };
 
   const getServiceProviders = async () => {
-    const jwt = localStorage.getItem('token');
-    if (history.location.pathname !== '' && jwt) {
-      const serviceProvidersResponse = await axios({
-        method: 'get',
-        baseURL: process.env.REACT_APP_API_BASE_URL,
-        url: '/ServiceProviders',
-        headers: {
-          Authorization: `Bearer ${jwt}`,
-        },
-      });
+    if (history.location.pathname !== '' && session.isAuthenticated()) {
+      const data = await serviceProvidersApi.list() || [];
 
       setServiceProviders(
-        (serviceProvidersResponse.data || []).sort(
-          (a, b) => a.name.localeCompare(b.name)
-        )
+        data.slice().sort((a, b) => a.name.localeCompare(b.name))
       );
 
-      const isExisted = serviceProvidersResponse.data.find(item => item.service_provider_sid === currentServiceProvider);
-      if (!isExisted) {
-        setCurrentServiceProvider(serviceProvidersResponse.data[0].service_provider_sid);
+      const isExisted = data.find(item => item.service_provider_sid === currentServiceProvider);
+      if (!isExisted && data.length) {
+        setCurrentServiceProvider(data[0].service_provider_sid);
       }
     }
   };
@@ -133,26 +123,17 @@ const Nav = () => {
 
       try {
         setShowModalLoader(true);
-        const jwt = localStorage.getItem('token');
 
-        const serviceProviderResponse = await axios({
-          method: 'post',
-          baseURL: process.env.REACT_APP_API_BASE_URL,
-          url: `/ServiceProviders`,
-          headers: {
-            Authorization: `Bearer ${jwt}`,
-          },
-          data: {
-            name: serviceProviderName,
-          },
+        const serviceProvider = await serviceProvidersApi.create({
+          name: serviceProviderName,
         });
 
-        setCurrentServiceProvider(serviceProviderResponse.data.sid);
+        setCurrentServiceProvider(serviceProvider.sid);
 
         getServiceProviders();
         setShowServiceProviderModal(false);
       } catch (err) {
-        handleErrors({ err, history, dispatch, setErrorMessage });
+        handleApiError(err, { setErrorMessage });
       } finally {
         setShowModalLoader(false);
       }
